@@ -19,25 +19,29 @@ const readingsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(50_000).default(5_000),
 });
 
+const model = z.string().min(1).max(64).default("baseline");
+
 const predictionsQuery = z.object({
   hours: z.coerce.number().int().min(1).max(24 * 7).default(24),
   horizon: z.coerce.number().int().positive().optional(),
+  model,
 });
 
 const comparisonQuery = z.object({
   hours: z.coerce.number().int().min(1).max(24 * 30).default(24),
   horizon: z.coerce.number().int().positive().default(15),
+  model,
 });
 
 const horizons = z.array(z.number().int().positive().max(24 * 60)).min(1).max(12).default([15, 30, 60]);
 
 const forecastBody = z.object({
-  model: z.string().default("baseline"),
+  model,
   horizonsMinutes: horizons,
 });
 
 const backfillBody = z.object({
-  model: z.string().default("baseline"),
+  model,
   horizonsMinutes: horizons,
   hours: z.number().int().min(1).max(24 * 14).default(24 * 7),
   stepMinutes: z.number().int().min(5).max(24 * 60).default(15),
@@ -101,11 +105,11 @@ export function sensorRouter({ repo, cache, ml, cacheTtlSeconds }: SensorRouterD
   });
 
   router.get("/:id/predictions", async (req, res) => {
-    const { hours, horizon } = predictionsQuery.parse(req.query);
+    const { hours, horizon, model } = predictionsQuery.parse(req.query);
     const sensor = await requireSensor(req.params.id);
     const latest = asOf(sensor);
 
-    const key = `predictions:${sensor.id}:${sensor.latestReadingAt}:${horizon ?? "all"}:${hours}`;
+    const key = `predictions:${sensor.id}:${sensor.latestReadingAt}:${model}:${horizon ?? "all"}:${hours}`;
     const cached = await cache.get(key);
     if (cached) {
       res.set("x-cache", "HIT").type("application/json").send(cached);
@@ -113,7 +117,7 @@ export function sensorRouter({ repo, cache, ml, cacheTtlSeconds }: SensorRouterD
     }
 
     const data = latest
-      ? await repo.getPredictions(sensor.id, justAfter(latest), new Date(latest.getTime() + hours * HOUR_MS), horizon)
+      ? await repo.getPredictions(sensor.id, justAfter(latest), new Date(latest.getTime() + hours * HOUR_MS), model, horizon)
       : [];
     const body = JSON.stringify({ data, asOf: sensor.latestReadingAt });
     await cache.set(key, body, cacheTtlSeconds);
@@ -121,11 +125,11 @@ export function sensorRouter({ repo, cache, ml, cacheTtlSeconds }: SensorRouterD
   });
 
   router.get("/:id/comparison", async (req, res) => {
-    const { hours, horizon } = comparisonQuery.parse(req.query);
+    const { hours, horizon, model } = comparisonQuery.parse(req.query);
     const sensor = await requireSensor(req.params.id);
     const latest = asOf(sensor);
     if (!latest) {
-      res.json({ data: { horizonMinutes: horizon, metrics: computeErrorMetrics([]), points: [] }, asOf: null });
+      res.json({ data: { horizonMinutes: horizon, model, metrics: computeErrorMetrics([]), points: [] }, asOf: null });
       return;
     }
     const from = new Date(latest.getTime() - hours * HOUR_MS);
@@ -133,11 +137,11 @@ export function sensorRouter({ repo, cache, ml, cacheTtlSeconds }: SensorRouterD
     const predictionsTo = new Date(latest.getTime() + horizon * MINUTE_MS + 1);
     const [readings, predictions] = await Promise.all([
       repo.getReadings(sensor.id, from, justAfter(latest), 50_000),
-      repo.getPredictions(sensor.id, from, predictionsTo, horizon),
+      repo.getPredictions(sensor.id, from, predictionsTo, model, horizon),
     ]);
     const points = mergeActualVsPredicted(readings, predictions);
     res.json({
-      data: { horizonMinutes: horizon, metrics: computeErrorMetrics(points), points },
+      data: { horizonMinutes: horizon, model, metrics: computeErrorMetrics(points), points },
       asOf: sensor.latestReadingAt,
     });
   });

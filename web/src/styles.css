@@ -50,6 +50,8 @@ body {
   margin: 0 auto;
   padding: 24px 16px 48px;
   display: grid;
+  /* minmax(0, ...) stops wide content (the scores table) from stretching the page past the screen. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 
@@ -344,4 +346,49 @@ button:disabled {
 
 .feed-reasons {
   font-size: 0.75rem;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.scores {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.scores th,
+.scores td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.scores th:first-child {
+  text-align: left;
+}
+
+.scores thead th {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 0.85rem;
+}
+
+.scores .better {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.scores .worse {
+  color: var(--warn);
+}
+
+.note-warn {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--warn);
+  color: var(--text);
+  font-size: 0.85rem;
 }

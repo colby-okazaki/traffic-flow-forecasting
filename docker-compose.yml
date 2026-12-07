@@ -40,6 +40,7 @@ services:
       timeout: 3s
       retries: 10
 
+  # Serves the baselines plus the newest trained XGBoost model from the `models` volume.
   ml:
     build: ./services/ml
     environment:
@@ -47,7 +48,7 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - ./models:/models
+      - models:/models
 
   api:
     build: ./services/api
@@ -98,6 +99,8 @@ services:
       REDIS_URL: redis://redis:6379
       ML_SERVICE_URL: http://ml:8000
       FORECAST_SOURCES: mndot
+      # Models without an active version (XGBoost before its first training run) are skipped.
+      FORECAST_MODELS: baseline,persistence,xgboost
       FORECAST_INTERVAL_SECONDS: 60
     depends_on:
       migrate:
@@ -107,6 +110,22 @@ services:
       ml:
         condition: service_started
     restart: unless-stopped
+
+  # Trains XGBoost on the stored readings, scores it walk-forward against both baselines and publishes it.
+  # Run with: docker compose run --rm train   (add --evaluate-only to just print the scores)
+  # The model service picks up the new version without a restart.
+  train:
+    build: ./services/ml
+    entrypoint: ["python", "-m", "app.train"]
+    environment:
+      DATABASE_URL: postgresql://traffic:traffic@postgres:5432/traffic
+      MODEL_DIR: /models
+    volumes:
+      - models:/models
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    profiles: ["jobs"]
 
   # One-shot ingestion job. Run with: docker compose run --rm ingest --source webtris --incremental
   ingest:
@@ -120,3 +139,4 @@ services:
 
 volumes:
   pgdata:
+  models:

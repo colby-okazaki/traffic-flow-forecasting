@@ -75,6 +75,43 @@ describe("Traffic Flow Forecasting API", () => {
     expect(third.headers["x-cache"]).toBe("MISS");
   });
 
+  it("keeps each model's predictions and scores separate", async () => {
+    repo.models.push({ id: 2, name: "persistence", version: "v1", active: true });
+    repo.readings.push({ sensorId: "s-1", observedAt: minutesAgo(5), flowVph: 1500, speedMph: 50, occupancy: 0.2 });
+    repo.predictions.push({
+      sensorId: "s-1",
+      modelVersionId: 2,
+      madeAt: minutesAgo(60),
+      targetTime: minutesAgo(5),
+      horizonMinutes: 15,
+      predictedFlow: 1400,
+    });
+
+    const baseline = await request(app).get("/api/sensors/s-1/comparison?hours=1&horizon=15");
+    expect(baseline.body.data.model).toBe("baseline");
+    expect(baseline.body.data.metrics.n).toBe(0);
+
+    const persistence = await request(app).get("/api/sensors/s-1/comparison?hours=1&horizon=15&model=persistence");
+    expect(persistence.body.data.metrics).toMatchObject({ n: 1, mae: 100 });
+
+    const preds = await request(app).get("/api/sensors/s-1/predictions?hours=1&model=persistence");
+    expect(preds.body.data).toEqual([]); // predictions are served for targets after the newest reading
+  });
+
+  it("lists the active models with their recorded scores", async () => {
+    repo.models.push(
+      { id: 3, name: "xgboost", version: "old", active: false },
+      { id: 4, name: "xgboost", version: "new", active: true, metrics: { evaluation: "walk-forward" } },
+    );
+    const res = await request(app).get("/api/models");
+    expect(res.status).toBe(200);
+    expect(res.body.data.map((m: { name: string; version: string }) => `${m.name}@${m.version}`)).toEqual([
+      "baseline@v1",
+      "xgboost@new",
+    ]);
+    expect(res.body.data[1].metrics).toEqual({ evaluation: "walk-forward" });
+  });
+
   it("refuses to forecast without history or with an unknown model", async () => {
     const noHistory = await request(app).post("/api/sensors/s-1/forecast").send({});
     expect(noHistory.status).toBe(422);
