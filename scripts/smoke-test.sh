@@ -46,6 +46,21 @@ first=$(curl -fsS -o /dev/null -w '%header{x-cache}' "$API_URL/api/sensors/$sens
 second=$(curl -fsS -o /dev/null -w '%header{x-cache}' "$API_URL/api/sensors/$sensor/predictions?horizon=15")
 [ "$first $second" = "MISS HIT" ] || fail "expected MISS then HIT, got $first then $second"
 
+step "Training XGBoost on the synthetic data and publishing it"
+# Tiny settings so it runs in seconds; real training uses the defaults (see README).
+docker compose run --rm train --sources synthetic --min-history-days 1 --folds 1 --fold-days 0.25
+api "$API_URL/api/models" | jq -e '[.data[].name] | index("baseline") and index("persistence") and index("xgboost")' >/dev/null ||
+  fail "trained model is not listed as active"
+api "$API_URL/api/models" | jq -e '.data[] | select(.name == "xgboost") | .metrics.horizons["15"].xgboost.n > 0' >/dev/null ||
+  fail "trained model has no walk-forward scores"
+
+step "Backtesting the trained model through the API"
+api -X POST -H 'content-type: application/json' -d '{"hours":24,"horizonsMinutes":[15],"model":"xgboost"}' \
+  "$API_URL/api/sensors/$sensor/backfill" | jq -e '.data.saved > 0' >/dev/null || fail "XGBoost backtest saved nothing"
+api "$API_URL/api/sensors/$sensor/comparison?hours=24&horizon=15&model=xgboost" |
+  jq -e '.data.model == "xgboost" and .data.metrics.n > 50 and .data.metrics.mae != null' >/dev/null ||
+  fail "XGBoost comparison has no scored points"
+
 step "The ingestion run is audited and reported healthy"
 api "$API_URL/api/ingestion-runs?source=synthetic&limit=1" |
   jq -e '.data[0].status == "succeeded" and .data[0].rowsInserted > 0 and (.data[0].rejectedReasons | length) > 0' >/dev/null ||

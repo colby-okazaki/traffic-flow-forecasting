@@ -1,6 +1,7 @@
 import express from "express";
 import { errorHandler, HttpError } from "./errors.js";
 import { ingestionRouter } from "./routes/ingestionRuns.js";
+import { modelRouter } from "./routes/models.js";
 import { sensorRouter } from "./routes/sensors.js";
 import type { Cache, MlClient, Repository } from "./types.js";
 
@@ -44,6 +45,7 @@ export function createApp({
 
   app.use("/api/sensors", sensorRouter({ repo, cache, ml, cacheTtlSeconds }));
   app.use("/api/ingestion-runs", ingestionRouter({ repo, feedSchedules, now }));
+  app.use("/api/models", modelRouter({ repo }));
 
   app.use((_req, _res, next) => next(new HttpError(404, "Not found")));
   app.use(errorHandler);

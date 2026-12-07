@@ -54,23 +54,26 @@ export async function forecastSensor(
 
 export interface CycleOptions {
   sources: string[];
-  model: string;
+  /** Every model forecasts every live sensor, so their live accuracy can be compared. */
+  models: string[];
   horizonsMinutes: number[];
   /** Skip sensors whose newest reading is older than this; their feed is down and the forecast would be stale. */
   maxStaleMinutes: number;
 }
 
 export interface CycleResult {
-  forecasted: string[];
+  forecasted: { model: string; sensorId: string }[];
   skippedUnchanged: number;
   skippedStale: number;
-  failed: { sensorId: string; error: string }[];
+  /** Models with no active version yet, such as XGBoost before its first training run. */
+  skippedModels: string[];
+  failed: { model: string; sensorId: string; error: string }[];
 }
 
 /**
- * One pass of the live forecasting loop. Forecasts every live sensor that has a reading
- * newer than the one it was last forecast from, so each new reading gets exactly one forecast.
- * `lastForecastFrom` carries that state between passes.
+ * One pass of the live forecasting loop. For each model, forecasts every live sensor that has a
+ * reading newer than the one it was last forecast from, so each new reading gets exactly one
+ * forecast per model. `lastForecastFrom` carries that state between passes.
  */
 export async function runForecastCycle(
   deps: ForecastDeps,
@@ -78,28 +81,30 @@ export async function runForecastCycle(
   lastForecastFrom: Map<string, string>,
   now: Date = new Date(),
 ): Promise<CycleResult> {
-  const result: CycleResult = { forecasted: [], skippedUnchanged: 0, skippedStale: 0, failed: [] };
-  const modelVersion = await deps.repo.getActiveModelVersion(opts.model);
-  if (!modelVersion) throw new Error(`No active version of model "${opts.model}"`);
+  const result: CycleResult = { forecasted: [], skippedUnchanged: 0, skippedStale: 0, skippedModels: [], failed: [] };
+  const live = (await deps.repo.listSensors()).filter((s) => opts.sources.includes(s.source) && s.latestReadingAt);
+  const fresh = live.filter((s) => now.getTime() - new Date(s.latestReadingAt!).getTime() <= opts.maxStaleMinutes * MINUTE_MS);
+  result.skippedStale = live.length - fresh.length;
 
-  const sensors = (await deps.repo.listSensors()).filter((s) => opts.sources.includes(s.source));
-  for (const sensor of sensors) {
-    if (!sensor.latestReadingAt) continue;
-    const latest = new Date(sensor.latestReadingAt);
-    if (now.getTime() - latest.getTime() > opts.maxStaleMinutes * MINUTE_MS) {
-      result.skippedStale++;
+  for (const model of opts.models) {
+    const modelVersion = await deps.repo.getActiveModelVersion(model);
+    if (!modelVersion) {
+      result.skippedModels.push(model);
       continue;
     }
-    if (lastForecastFrom.get(sensor.id) === sensor.latestReadingAt) {
-      result.skippedUnchanged++;
-      continue;
-    }
-    try {
-      await forecastSensor(deps, sensor, latest, opts.model, modelVersion, opts.horizonsMinutes);
-      lastForecastFrom.set(sensor.id, sensor.latestReadingAt);
-      result.forecasted.push(sensor.id);
-    } catch (e) {
-      result.failed.push({ sensorId: sensor.id, error: (e as Error).message });
+    for (const sensor of fresh) {
+      const key = `${model}|${sensor.id}`;
+      if (lastForecastFrom.get(key) === sensor.latestReadingAt) {
+        result.skippedUnchanged++;
+        continue;
+      }
+      try {
+        await forecastSensor(deps, sensor, new Date(sensor.latestReadingAt!), model, modelVersion, opts.horizonsMinutes);
+        lastForecastFrom.set(key, sensor.latestReadingAt!);
+        result.forecasted.push({ model, sensorId: sensor.id });
+      } catch (e) {
+        result.failed.push({ model, sensorId: sensor.id, error: (e as Error).message });
+      }
     }
   }
   return result;

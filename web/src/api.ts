@@ -16,10 +16,40 @@ export interface ComparisonPoint {
   predicted: number | null;
 }
 
+export interface ErrorMetrics {
+  n: number;
+  mae: number | null;
+  rmse: number | null;
+  mape: number | null;
+}
+
 export interface Comparison {
   horizonMinutes: number;
-  metrics: { n: number; mae: number | null; rmse: number | null; mape: number | null };
+  model: string;
+  metrics: ErrorMetrics;
   points: ComparisonPoint[];
+}
+
+/** Walk-forward scores recorded by `python -m app.train`. */
+export interface WalkForward {
+  evaluation: "walk-forward";
+  fold_days: number;
+  folds: { test_from: string; test_to: string; train_rows: number; test_rows: number; trees: number }[];
+  /** Horizon in minutes -> model name -> scores, all on the same test forecasts. */
+  horizons: Record<string, Record<string, ErrorMetrics>>;
+  sources?: string[];
+  sensors?: number;
+  /** Newest target time in the data the published model was trained on. */
+  data_to?: string;
+}
+
+export interface ModelSummary {
+  name: string;
+  version: string;
+  algorithm: string;
+  trainedAt: string;
+  /** Empty for the hand-written baselines. */
+  metrics: Partial<WalkForward>;
 }
 
 export interface IngestionRun {
@@ -62,16 +92,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   sensors: () => request<Sensor[]>("/api/sensors"),
   feeds: (hours = 24) => request<FeedStatus[]>(`/api/ingestion-runs/summary?hours=${hours}`),
-  comparison: (id: string, hours: number, horizon: number) =>
-    request<Comparison>(`/api/sensors/${encodeURIComponent(id)}/comparison?hours=${hours}&horizon=${horizon}`),
-  forecast: (id: string, horizonsMinutes: number[]) =>
+  models: () => request<ModelSummary[]>("/api/models"),
+  comparison: (id: string, hours: number, horizon: number, model: string) =>
+    request<Comparison>(
+      `/api/sensors/${encodeURIComponent(id)}/comparison?hours=${hours}&horizon=${horizon}&model=${encodeURIComponent(model)}`,
+    ),
+  forecast: (id: string, horizonsMinutes: number[], model: string) =>
     request<{ saved: number }>(`/api/sensors/${encodeURIComponent(id)}/forecast`, {
       method: "POST",
-      body: JSON.stringify({ horizonsMinutes }),
+      body: JSON.stringify({ horizonsMinutes, model }),
     }),
-  backfill: (id: string, hours: number, horizonsMinutes: number[]) =>
+  backfill: (id: string, hours: number, horizonsMinutes: number[], model: string) =>
     request<{ saved: number; cutoffs: number }>(`/api/sensors/${encodeURIComponent(id)}/backfill`, {
       method: "POST",
-      body: JSON.stringify({ hours, horizonsMinutes }),
+      body: JSON.stringify({ hours, horizonsMinutes, model }),
     }),
 };
