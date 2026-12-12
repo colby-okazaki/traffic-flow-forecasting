@@ -1,6 +1,10 @@
 import pg from "pg";
+import { FREE_FLOW_PERCENTILE, MIN_FREE_FLOW_DAYS, REFERENCE_FREE_FLOW_MPH } from "./congestion.js";
 import type {
+  EstimateReading,
   IngestionRun,
+  LatestSpeed,
+  ModelRef,
   ModelSummary,
   ModelVersion,
   NewPrediction,
@@ -8,7 +12,10 @@ import type {
   Reading,
   Repository,
   Sensor,
+  SlotAverage,
   SourceRunStats,
+  SpeedReading,
+  Target,
 } from "./types.js";
 
 export class PgRepository implements Repository {
@@ -28,7 +35,7 @@ export class PgRepository implements Repository {
 
   // The LATERAL subquery reads one index entry per sensor via the (sensor_id, observed_at) primary key.
   private static readonly SENSOR_SELECT = `
-    SELECT s.id, s.name, s.road, s.direction, s.latitude, s.longitude, s.lanes, s.source,
+    SELECT s.id, s.name, s.road, s.direction, s.latitude, s.longitude, s.lanes, s.source, s.postmile,
            latest.observed_at AS "latestReadingAt"
       FROM sensors s
       LEFT JOIN LATERAL (
@@ -75,7 +82,7 @@ export class PgRepository implements Repository {
     sensorId: string,
     from: Date,
     to: Date,
-    model: string,
+    model: ModelRef,
     horizonMinutes?: number,
   ): Promise<Prediction[]> {
     const { rows } = await this.pool.query(
@@ -85,14 +92,14 @@ export class PgRepository implements Repository {
               p.made_at          AS "madeAt",
               p.target_time      AS "targetTime",
               p.horizon_minutes  AS "horizonMinutes",
-              p.predicted_flow   AS "predictedFlow"
+              p.predicted_value  AS "predictedValue"
          FROM predictions p
          JOIN model_versions mv ON mv.id = p.model_version_id
         WHERE p.sensor_id = $1 AND p.target_time >= $2 AND p.target_time < $3
-          AND mv.name = $4
-          AND ($5::int IS NULL OR p.horizon_minutes = $5)
+          AND mv.name = $4 AND mv.target = $5
+          AND ($6::int IS NULL OR p.horizon_minutes = $6)
         ORDER BY p.target_time, p.horizon_minutes, p.made_at DESC`,
-      [sensorId, from, to, model, horizonMinutes ?? null],
+      [sensorId, from, to, model.name, model.target, horizonMinutes ?? null],
     );
     return rows.map((r) => ({
       ...r,
@@ -101,18 +108,18 @@ export class PgRepository implements Repository {
     }));
   }
 
-  async getActiveModelVersion(name: string): Promise<ModelVersion | null> {
+  async getActiveModelVersion({ name, target }: ModelRef): Promise<ModelVersion | null> {
     const { rows } = await this.pool.query(
-      `SELECT id, name, version FROM model_versions WHERE name = $1 AND is_active`,
-      [name],
+      `SELECT id, name, target, version FROM model_versions WHERE name = $1 AND target = $2 AND is_active`,
+      [name, target],
     );
     return rows[0] ?? null;
   }
 
   async listActiveModels(): Promise<ModelSummary[]> {
     const { rows } = await this.pool.query(
-      `SELECT name, version, algorithm, trained_at AS "trainedAt", metrics
-         FROM model_versions WHERE is_active ORDER BY name`,
+      `SELECT name, target, version, algorithm, trained_at AS "trainedAt", metrics
+         FROM model_versions WHERE is_active ORDER BY target, name`,
     );
     return rows.map((r) => ({ ...r, trainedAt: new Date(r.trainedAt).toISOString() }));
   }
@@ -121,19 +128,119 @@ export class PgRepository implements Repository {
     if (rows.length === 0) return 0;
     // Bulk upsert via UNNEST so one round trip handles any batch size.
     const result = await this.pool.query(
-      `INSERT INTO predictions (sensor_id, model_version_id, target_time, horizon_minutes, predicted_flow)
+      `INSERT INTO predictions (sensor_id, model_version_id, target_time, horizon_minutes, predicted_value)
        SELECT * FROM UNNEST($1::text[], $2::int[], $3::timestamptz[], $4::int[], $5::real[])
        ON CONFLICT (sensor_id, model_version_id, target_time, horizon_minutes)
-       DO UPDATE SET predicted_flow = EXCLUDED.predicted_flow, made_at = now()`,
+       DO UPDATE SET predicted_value = EXCLUDED.predicted_value, made_at = now()`,
       [
         rows.map((r) => r.sensorId),
         rows.map((r) => r.modelVersionId),
         rows.map((r) => r.targetTime),
         rows.map((r) => r.horizonMinutes),
-        rows.map((r) => r.predictedFlow),
+        rows.map((r) => r.predictedValue),
       ],
     );
     return result.rowCount ?? 0;
+  }
+
+  async latestSpeeds(source: string, days: number): Promise<LatestSpeed[]> {
+    // One index lookup for each sensor's newest reading, then a percentile over its window of speeds.
+    const { rows } = await this.pool.query(
+      `SELECT s.id               AS "sensorId",
+              latest.observed_at AS "observedAt",
+              latest.flow_vph    AS "flowVph",
+              latest.speed_mph   AS "speedMph",
+              -- The percentile only once the sensor has whole days of history (see congestion.ts).
+              CASE WHEN latest.observed_at - ff.since >= make_interval(days => $4) THEN ff.speed
+                   WHEN ff.speed IS NOT NULL THEN $5::float8 END AS "freeFlowMph"
+         FROM sensors s
+         JOIN LATERAL (
+           SELECT observed_at, flow_vph, speed_mph FROM readings r
+            WHERE r.sensor_id = s.id
+            ORDER BY observed_at DESC
+            LIMIT 1
+         ) latest ON true
+         LEFT JOIN LATERAL (
+           SELECT percentile_cont($3::float8) WITHIN GROUP (ORDER BY r.speed_mph) AS speed, min(r.observed_at) AS since
+             FROM readings r
+            WHERE r.sensor_id = s.id AND r.speed_mph IS NOT NULL
+              AND r.observed_at > latest.observed_at - make_interval(days => $2)
+              AND r.observed_at <= latest.observed_at
+         ) ff ON true
+        WHERE s.source = $1
+        ORDER BY s.id`,
+      [source, days, FREE_FLOW_PERCENTILE / 100, MIN_FREE_FLOW_DAYS, REFERENCE_FREE_FLOW_MPH],
+    );
+    return rows.map((r) => ({ ...r, observedAt: new Date(r.observedAt).toISOString() }));
+  }
+
+  async readingsAt(source: string, at: Date, toleranceMinutes: number): Promise<SpeedReading[]> {
+    const { rows } = await this.pool.query(
+      `SELECT s.id AS "sensorId", r.observed_at AS "observedAt", r.flow_vph AS "flowVph", r.speed_mph AS "speedMph"
+         FROM sensors s
+         JOIN LATERAL (
+           SELECT observed_at, flow_vph, speed_mph FROM readings r
+            WHERE r.sensor_id = s.id AND r.observed_at <= $2 AND r.observed_at > $2::timestamptz - make_interval(mins => $3)
+            ORDER BY observed_at DESC
+            LIMIT 1
+         ) r ON true
+        WHERE s.source = $1
+        ORDER BY s.id`,
+      [source, at, toleranceMinutes],
+    );
+    return rows.map((r) => ({ ...r, observedAt: new Date(r.observedAt).toISOString() }));
+  }
+
+  async estimatesAt(source: string, at: Date, toleranceMinutes: number): Promise<EstimateReading[]> {
+    const { rows } = await this.pool.query(
+      `SELECT s.id AS "sensorId", e.observed_at AS "observedAt", e.flow_vph AS "flowVph", e.speed_mph AS "speedMph",
+              s.estimate_free_flow_mph AS "freeFlowMph"
+         FROM sensors s
+         JOIN LATERAL (
+           SELECT observed_at, flow_vph, speed_mph FROM estimates e
+            WHERE e.sensor_id = s.id AND e.observed_at <= $2 AND e.observed_at > $2::timestamptz - make_interval(mins => $3)
+            ORDER BY observed_at DESC
+            LIMIT 1
+         ) e ON true
+        WHERE s.source = $1
+        ORDER BY s.id`,
+      [source, at, toleranceMinutes],
+    );
+    return rows.map((r) => ({ ...r, observedAt: new Date(r.observedAt).toISOString() }));
+  }
+
+  async slotAverages(q: {
+    source?: string;
+    sensorId?: string;
+    slot?: number;
+    target: Target;
+    before: Date;
+    days: number;
+    timeZone: string;
+  }): Promise<SlotAverage[]> {
+    const column = q.target === "speed" ? "speed_mph" : "flow_vph";
+    // Local weekday and slot of each reading; the slot filter (when given) keeps a whole-region query small.
+    const { rows } = await this.pool.query(
+      `SELECT sensor_id AS "sensorId", weekday, slot, avg(value)::float8 AS value, count(*)::int AS samples
+         FROM (
+           SELECT r.sensor_id,
+                  r.${column} AS value,
+                  extract(isodow FROM r.observed_at AT TIME ZONE $5)::int AS weekday,
+                  (extract(hour FROM r.observed_at AT TIME ZONE $5) * 4
+                    + floor(extract(minute FROM r.observed_at AT TIME ZONE $5) / 15))::int AS slot
+             FROM readings r
+             JOIN sensors s ON s.id = r.sensor_id
+            WHERE ($1::text IS NULL OR s.source = $1)
+              AND ($2::text IS NULL OR r.sensor_id = $2)
+              AND r.${column} IS NOT NULL
+              AND r.observed_at <= $3 AND r.observed_at > $3::timestamptz - make_interval(days => $4)
+         ) local
+        WHERE ($6::int IS NULL OR slot = $6)
+        GROUP BY sensor_id, weekday, slot
+        ORDER BY sensor_id, weekday, slot`,
+      [q.source ?? null, q.sensorId ?? null, q.before, q.days, q.timeZone, q.slot ?? null],
+    );
+    return rows;
   }
 
   private static readonly RUN_COLUMNS = `

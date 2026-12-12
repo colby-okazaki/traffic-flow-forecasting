@@ -1,6 +1,6 @@
 import type { ErrorRequestHandler } from "express";
 import { ZodError } from "zod";
-import { MlServiceError } from "./mlClient.js";
+import { MlNotDeployedError, MlServiceError } from "./mlClient.js";
 
 export class HttpError extends Error {
   constructor(
@@ -18,6 +18,10 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   }
   if (err instanceof HttpError) {
     res.status(err.status).json({ error: err.message });
+    return;
+  }
+  if (err instanceof MlNotDeployedError) {
+    res.status(503).json({ error: err.message });
     return;
   }
   if (err instanceof MlServiceError) {

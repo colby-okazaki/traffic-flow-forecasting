@@ -1,9 +1,12 @@
 """Gradient-boosted trees (XGBoost) over the features in app.features.
 
-A trained model is saved as a versioned artifact directory:
+One model is trained per target (flow or average speed). Each is saved as a versioned artifact
+directory:
 
-    MODEL_DIR/xgboost/<version>/model.json   the booster
-    MODEL_DIR/xgboost/<version>/meta.json    feature names, parameters, training data and metrics
+    MODEL_DIR/xgboost/<version>/          flow model
+    MODEL_DIR/xgboost-speed/<version>/    speed model
+        model.json   the booster
+        meta.json    target, feature names, parameters, training data and metrics
 
 Versions are UTC timestamps, so the newest artifact sorts last. `python -m app.train` writes them.
 """
@@ -21,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 import numpy as np
 
 from ..features import FEATURE_NAMES, Features, Series, build_features, epoch_seconds
-from .base import ForecastPoint, Observation
+from .base import ForecastPoint, Observation, Target
 
 if TYPE_CHECKING:
     import xgboost as xgb
@@ -29,8 +32,8 @@ if TYPE_CHECKING:
 NAME = "xgboost"
 
 
-def predict_flow(booster: xgb.Booster, features: Features) -> np.ndarray:
-    """Model output in veh/h. NaN features are treated as missing, which XGBoost handles natively."""
+def predict_values(booster: xgb.Booster, features: Features) -> np.ndarray:
+    """Model output in the series' units. NaN features are treated as missing, which XGBoost handles natively."""
     normalised = booster.inplace_predict(features.X)
     return np.maximum(normalised * features.scale, 0.0)
 
@@ -38,11 +41,12 @@ def predict_flow(booster: xgb.Booster, features: Features) -> np.ndarray:
 class XGBoostForecaster:
     name = NAME
 
-    def __init__(self, booster: xgb.Booster, version: str, feature_names: Sequence[str]) -> None:
+    def __init__(self, booster: xgb.Booster, version: str, feature_names: Sequence[str], target: Target = "flow") -> None:
         if tuple(feature_names) != FEATURE_NAMES:
             raise ValueError(f"artifact {version} was trained on different features; retrain it")
         self.booster = booster
         self.version = version
+        self.target = target
 
     @classmethod
     def load(cls, path: Path) -> XGBoostForecaster:
@@ -51,18 +55,18 @@ class XGBoostForecaster:
         meta = json.loads((path / "meta.json").read_text())
         booster = xgb.Booster()
         booster.load_model(path / "model.json")
-        return cls(booster, meta["version"], meta["feature_names"])
+        return cls(booster, meta["version"], meta["feature_names"], meta.get("target", "flow"))
 
     def _forecast(self, series: Series, origins: np.ndarray, horizons: Sequence[int]) -> list[ForecastPoint]:
         features = build_features(series, origins, horizons)
-        flows = predict_flow(self.booster, features)
+        values = predict_values(self.booster, features)
         return [
             ForecastPoint(
                 target_time=datetime.fromtimestamp(int(t), tz=timezone.utc),
                 horizon_minutes=int(h),
-                predicted_flow=round(float(f), 1),
+                predicted_value=round(float(v), 1),
             )
-            for t, h, f in zip(features.target_time, features.horizon, flows)
+            for t, h, v in zip(features.target_time, features.horizon, values)
         ]
 
     def predict(self, history: Sequence[Observation], horizons_minutes: Sequence[int]) -> list[ForecastPoint]:
@@ -84,9 +88,14 @@ class XGBoostForecaster:
         return self._forecast(series, origins, horizons_minutes)
 
 
-def latest_artifact(model_dir: Path) -> Path | None:
-    """The newest complete artifact directory, or None."""
-    root = model_dir / NAME
+def artifact_root(model_dir: Path, target: Target = "flow") -> Path:
+    """Flow models keep the original `xgboost/` directory; other targets get their own."""
+    return model_dir / (NAME if target == "flow" else f"{NAME}-{target}")
+
+
+def latest_artifact(model_dir: Path, target: Target = "flow") -> Path | None:
+    """The newest complete artifact directory for `target`, or None."""
+    root = artifact_root(model_dir, target)
     if not root.is_dir():
         return None
     complete = [
@@ -97,7 +106,7 @@ def latest_artifact(model_dir: Path) -> Path | None:
 
 def save_artifact(booster: xgb.Booster, meta: dict[str, Any], model_dir: Path) -> Path:
     """Write the artifact to a temporary directory, then rename it into place, so readers never see half of one."""
-    root = model_dir / NAME
+    root = artifact_root(model_dir, meta.get("target", "flow"))
     root.mkdir(parents=True, exist_ok=True)
     final = root / meta["version"]
     staging = root / f".{meta['version']}.tmp"

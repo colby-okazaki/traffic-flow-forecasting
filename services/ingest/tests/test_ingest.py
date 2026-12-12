@@ -45,6 +45,12 @@ class TestValidation:
             "bad_occupancy",
         }
 
+    def test_clears_speed_when_no_vehicles_passed(self):
+        rows = [reading(flow_vph=0, speed_mph=0.0), reading(observed_at=T0 + timedelta(minutes=5), flow_vph=0.4, speed_mph=61.0)]
+        report = validate_readings(rows + [reading(observed_at=T0 + timedelta(minutes=10), flow_vph=12)], known_sensors={"s"})
+        assert [r.speed_mph for r in report.valid] == [None, None, 55.0]
+        assert report.rejected_total == 0
+
     def test_drops_duplicate_keys(self):
         report = validate_readings([reading(), reading(flow_vph=999)], known_sensors={"s"})
         assert len(report.valid) == 1

@@ -46,6 +46,12 @@ first=$(curl -fsS -o /dev/null -w '%header{x-cache}' "$API_URL/api/sensors/$sens
 second=$(curl -fsS -o /dev/null -w '%header{x-cache}' "$API_URL/api/sensors/$sensor/predictions?horizon=15")
 [ "$first $second" = "MISS HIT" ] || fail "expected MISS then HIT, got $first then $second"
 
+step "Congestion levels for the map, now and forecast"
+api "$API_URL/api/congestion?source=synthetic" |
+  jq -e '.data.sensors | length > 0
+    and all(.[]; .now.level | IN("free", "slow", "congested", "unknown"))
+    and any(.[]; (.forecasts | length) == 3)' >/dev/null || fail "congestion map has no levels or forecasts"
+
 step "Training XGBoost on the synthetic data and publishing it"
 # Tiny settings so it runs in seconds; real training uses the defaults (see README).
 docker compose run --rm train --sources synthetic --min-history-days 1 --folds 1 --fold-days 0.25

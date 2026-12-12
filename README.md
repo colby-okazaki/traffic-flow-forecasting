@@ -1,42 +1,36 @@
 # Traffic Flow Forecasting
 
-**Short-term traffic flow forecasting for road sensors.**
+**Short-term speed, flow and congestion forecasting for Los Angeles freeways.**
 
-Traffic on a motorway follows strong daily and weekly patterns, but the exact flow 15, 30 or 60 minutes from now still depends on what is happening right now. This platform collects real readings from road sensors (vehicles per hour and average speed), stores them, and forecasts near-future traffic flow for each sensor. A dashboard shows every sensor on a map and compares what the model predicted against what actually happened, with error metrics, so you can see how good the forecasts really are.
+Traffic on LA freeways follows strong daily and weekly patterns, but how fast the 405 is moving 15, 30 or 60 minutes from now still depends on what is happening right now. This platform collects live readings from every Caltrans detector station on the mainline of every freeway in Los Angeles County (vehicles per hour and average speed), stores them, and forecasts both flow and average speed for each station. The API reports how congested every station is now, at past times, in the model's forecasts and at typical times up to a week ahead. A dashboard shows every sensor on a map and compares what the model predicted against what actually happened, with error metrics, so you can see how good the forecasts really are.
 
-The main model is XGBoost, a gradient-boosted tree model trained on recent readings, daily and weekly patterns and calendar features. In a walk-forward test on three weeks of London data it had about 30% lower error than a seasonal average 15 minutes ahead and 14% lower 60 minutes ahead, and it beat both simple baselines at every horizon (see [Model results](#model-results)).
+The data comes from the [Caltrans Performance Measurement System (PeMS)](https://pems.dot.ca.gov/) public feed for District 7: about 1,800 mainline stations on 21 freeways, published every 5 minutes. At any moment most of them are Caltrans estimates for detectors that are down. Only stations that measured the traffic (about 225 at a time) are stored as readings and used by the models; the estimates are kept separately and used only to fill in congestion levels where nothing nearby is measuring. The feed keeps only the last ~35 minutes and has no public archive, so history builds up from the moment the poller starts.
 
-It runs on two kinds of real data:
+Forecasting models are compared on equal terms: a seasonal average (same weekday and time of day), last value, and XGBoost, a gradient-boosted tree model trained on recent readings, daily and weekly patterns and calendar features. Accuracy on LA data will be reported once there are enough weeks of history to test on (see [Model results](#model-results)).
 
-- **Live:** 20 freeway stations across Minneapolis–St Paul (I-94, I-35W, I-35E, I-494), from the Minnesota DOT detector feed, which updates every 30 seconds. The platform stores a reading every 5 minutes and forecasts the next hour as each one arrives, then scores those forecasts once the real traffic catches up.
-- **Historical:** 12 loop-detector sites on six motorways around London (M1, M3, M4, M11, M23, M40), from National Highways, used for long training history and backtesting.
-
-The project is built as a set of small services rather than a single script, so each part — ingestion, storage, model serving, API and UI — can be developed, tested and scaled on its own.
+The project is built as a set of small services rather than a single script, so each part (ingestion, storage, model serving, API and UI) can be developed, tested and scaled on its own.
 
 ## How it works
 
-1. **Ingest.** A live poller fetches the Minnesota DOT feed every 20 seconds, rolls the 30-second samples up into one 5-minute reading per station, and writes each interval as soon as it closes. Intervals with too few samples (after a restart or a feed outage) are dropped rather than stored, and half-written downloads are retried. Separately, a scheduled worker pulls new 15-minute WebTRIS readings every 6 hours, validates every row (missing values, impossible speeds, negative flow, duplicates, unknown sensors), and bulk-loads the clean rows into PostgreSQL. Runs are incremental — each one starts just before the newest stored reading. Every run, and every 5-minute flush of the live poller, is recorded in an audit table with how many rows were inserted and rejected, and why.
-2. **Train.** A training job turns every stored reading into examples (features describing what was known at a moment, and the flow that followed 15, 30 or 60 minutes later), trains XGBoost, and scores it walk-forward against two baselines. It saves the model as a versioned artifact and records its scores in the database. The model service loads the new version without a restart.
-3. **Forecast.** A forecast worker checks for new live readings every minute and forecasts each sensor once per new reading with every model (XGBoost, a seasonal average and last value), so their live accuracy can be compared. Forecasts can also be requested on demand. Either way, the API gathers the sensor's last four weeks of history and sends it to the model service, which returns predictions for each horizon.
+1. **Ingest.** A live poller lists the PeMS District 7 feed every minute and downloads every 5-minute file it has not stored yet, so an outage shorter than ~35 minutes loses nothing. Stations that measured at least 75% of their lanes become readings; Caltrans' estimates for the rest go to a separate table, for congestion levels only. It validates every row (missing values, impossible speeds, negative flow, duplicates, unknown sensors) and bulk-loads the clean rows into PostgreSQL. It also keeps a copy of every file it downloads, so the database can be rebuilt. Each file is recorded in an audit table with how many rows were inserted and rejected, and why.
+2. **Train.** A training job turns every stored reading into examples (features describing what was known at a moment, and the flow or speed that followed 15, 30 or 60 minutes later), trains one XGBoost model for flow and one for speed, and scores each walk-forward against two baselines. It saves the model as a versioned artifact and records its scores in the database. The model service loads the new version without a restart.
+3. **Forecast.** A forecast worker checks for new live readings every minute and forecasts flow and speed for each sensor once per new reading with every model (XGBoost, a seasonal average and last value), so their live accuracy can be compared. Forecasts can also be requested on demand. Either way, the API gathers the sensor's last four weeks of history and sends it to the model service, which returns predictions for each horizon.
 4. **Store and serve.** Predictions are saved with the model version that produced them, so results stay traceable when models change. Recent predictions are cached in Redis and the cache is cleared whenever a new forecast is written.
-5. **Evaluate.** A backtest replays a model over a past window, forecasting at every 15-minute step using only data from before that step, and stores those predictions. The dashboard then reports MAE, RMSE and MAPE on actual vs. predicted flow for the chosen model, and shows the walk-forward scores from training.
-6. **Monitor.** The API reads the ingestion audit table and reports each feed as healthy, stale (it has missed three expected runs in a row) or failing (its last run failed), with row counts and rejection reasons. The dashboard shows this in a Data feeds panel.
+5. **Rate congestion.** Each station's speed is compared with its free-flow speed, the 85th percentile of its speeds over the last four weeks (or 65 mph until it has three days of history, because over a few hours the percentile is just the current speed): 85% or more is moving freely (green), 50% to 85% is slow (yellow), below 50% is congested (red). A station that is not measuring takes its speed from measuring stations within 2 miles on the same road and direction, and only where there are none from Caltrans' estimate. The API serves these levels for the newest readings, for what was measured at a past time, for the speed model's forecast 15, 30 or 60 minutes ahead, and further ahead for the typical speed at that weekday and time of day over the last four weeks.
+6. **Evaluate.** A backtest replays a model over a past window, forecasting at every 15-minute step using only data from before that step, and stores those predictions. The API then reports MAE, RMSE and MAPE on actual vs. predicted flow or speed for the chosen model. The dashboard shows them for flow, along with the walk-forward scores from training.
+7. **Monitor.** The API reads the ingestion audit table and reports each feed as healthy, stale (it has missed three expected runs in a row) or failing (its last run failed), with row counts and rejection reasons. The dashboard shows this in a Data feeds panel.
 
-Every time window is anchored at each sensor's newest reading ("as of" time) rather than the clock. For live sensors that is a few minutes ago; for WebTRIS, which is published months late, it is the end of the published data. The same code serves both.
+Every time window is anchored at each sensor's newest reading ("as of" time) rather than the clock, so the same code serves live data and saved or synthetic data.
 
 ## Architecture
 
 ```
                 ┌──────────────┐
- MnDOT feed  →  │ ingest-live  │──┐
-  (every 20 s)  │ (Python)     │  │
-                └──────────────┘  │ COPY
-                ┌──────────────┐  │
-  WebTRIS API → │ ingest       │──┤
-   (every 6 h)  │ (Python)     │  ▼
-                └──────────────┘   ┌────────────┐
-┌───────────┐   ┌──────────────┐   │ PostgreSQL │◀──┐
-│ web       │──▶│ api          │──▶│            │   │
+ Caltrans PeMS  │ ingest-live  │
+ District 7  →  │ (Python)     │──┐ COPY
+ (every 5 min)  └──────────────┘  ▼
+┌───────────┐   ┌──────────────┐   ┌────────────┐
+│ web       │──▶│ api          │──▶│ PostgreSQL │◀──┐
 │ React +   │   │ Express + TS │   └────────────┘   │
 │ Leaflet   │   │              │──▶ Redis (cache)   │
 └───────────┘   └──────┬───────┘                    │
@@ -47,7 +41,7 @@ Every time window is anchored at each sensor's newest reading ("as of" time) rat
                 │ (FastAPI)    │           └──────────────────┘
                 └──────────────┘  XGBoost, seasonal average, last value
                        ▲
-                       │ newest model artifact (models volume)
+                       │ newest model artifacts (models volume)
                 ┌──────┴───────┐
                 │ train (job)  │◀── readings from PostgreSQL
                 └──────────────┘
@@ -73,18 +67,21 @@ Before anything else starts, a one-shot `migrate` service applies any pending sc
 - REST API with request validation, structured errors and a `/health` endpoint that reports Postgres, Redis and the model service separately
 - Forecast orchestration: history lookup → model service → bulk upsert of predictions → cache invalidation
 - Redis-cached prediction reads (`x-cache: HIT/MISS` header)
-- XGBoost forecaster trained on recent flow, rolling means, same-time-yesterday and last-week values, seasonal averages and calendar features. Flows are scaled per sensor, so one model covers every sensor, including new ones.
+- Flow and speed forecasting with the same models, each with its own versions, predictions and scores
+- Congestion levels for every station from its speed against free-flow speed: now, at any stored time, 15, 30 and 60 minutes ahead from the model, and up to a week ahead from typical traffic
+- Gap filling: stations that are not measuring take a distance-weighted speed from measuring neighbours on the same road and direction
+- XGBoost forecaster trained on recent values, rolling means, same-time-yesterday and last-week values, seasonal averages and calendar features. Values are scaled per sensor, so one model covers every sensor, including new ones.
 - One feature-building function shared by training, backtests and live forecasts, with tests that no feature can see data from after the forecast time
-- Walk-forward evaluation against two baselines, a seasonal average (same weekday and time of day) and last value, scored on the same forecasts; results are stored with each model version
+- Walk-forward evaluation against two baselines, a seasonal average (same weekday and time of day) and last value, scored on the same forecasts, plus congestion level accuracy and slowdown recall and precision for speed; results are stored with each model version
 - Model registry with a pluggable `Forecaster` interface that picks up newly trained model versions without a restart
 - Backtest backfill that replays any model over up to two weeks of history with no look-ahead leakage
-- Live ingestion from a 30-second public feed: rolls samples up into 5-minute readings, drops incomplete intervals, retries half-written files and survives feed or database outages
-- Scheduled forecasting worker that forecasts each live sensor once per new reading and skips sensors whose feed has gone quiet
+- Live ingestion from the Caltrans PeMS feed: downloads every new 5-minute file, catches up after short outages, keeps Caltrans estimates apart from measurements, retries half-written files, keeps raw copies and survives feed or database outages
+- Scheduled forecasting worker that forecasts each live sensor once per new reading, reads each sensor's history once for every model and target, and skips sensors whose feed has gone quiet
 - Ingestion pipeline with pluggable data sources, retries with backoff, incremental runs, per-reason rejection counts, idempotent re-runs and an audit table of every run
 - Database schema for sensors, readings, model versions, predictions and ingestion runs, with constraints that reject physically impossible values
 - Versioned schema migrations with dbmate, applied automatically on startup and checked in CI by applying, rolling back and re-applying every migration
 - Feed health monitoring: an audit log of every ingestion run with per-reason rejection counts, summarized per feed as healthy, stale or failing
-- Dashboard with live and historical regions, auto-refresh for live data, a sensor map, actual-vs-predicted chart in each sensor's local time, model, horizon and time-window controls, live error metrics, a model accuracy table and a data feed status panel (light and dark mode). It warns when a chart window overlaps the model's training data, because those scores are in-sample.
+- Dashboard with a sensor map, actual-vs-predicted flow chart, model, horizon and time-window controls, live error metrics, a model accuracy table and a data feed status panel (light and dark mode). It warns when a chart window overlaps the model's training data, because those scores are in-sample.
 - Unit tests for every service and the dashboard, integration tests against a real PostgreSQL, and an end-to-end smoke test of the whole Docker stack, all run in CI
 
 ## Project structure
@@ -104,16 +101,16 @@ docker-compose.yml  Local stack
 
 Requires Docker and Node.js 24.
 
-Start Postgres, Redis, the model service, the API, the live poller, the forecast worker and the WebTRIS scheduler. Database migrations run first, automatically:
+Start Postgres, Redis, the model service, the API, the live poller and the forecast worker. Database migrations run first, automatically:
 
 ```bash
 docker compose up -d --build
 ```
 
-Live readings start arriving within 5 to 10 minutes, and forecasts follow straight away. The live feed has no public history, so live history builds up from the moment the poller starts. Meanwhile, the WebTRIS scheduler's first run backfills about three months of London readings (around 100,000 rows), which takes a few minutes. Follow them with:
+The first readings arrive within a minute (the poller stores the ~35 minutes the feed still has), and forecasts follow straight away. Follow them with:
 
 ```bash
-docker compose logs -f ingest-live forecast-scheduler ingest-scheduler
+docker compose logs -f ingest-live forecast-scheduler
 ```
 
 Start the dashboard:
@@ -122,28 +119,41 @@ Start the dashboard:
 cd web && npm install && npm run dev
 ```
 
-Once the WebTRIS backfill has finished, train XGBoost. It prints the walk-forward scores, then publishes the model, which takes under a minute:
+Open http://localhost:5173, pick a sensor on the map and a model, click **Backtest window** to score that model over the period, or **Forecast next hour** to forecast forward from the newest reading. The **Model accuracy** panel shows the walk-forward scores and the **Data feeds** panel shows whether each feed is running.
+
+A sensor needs a week of history before it is used for training, and the walk-forward test needs three more weeks to test on. Once the poller has been running for about four weeks, train XGBoost. It prints the walk-forward scores for flow and speed, then publishes both models:
 
 ```bash
 docker compose run --rm train
 ```
 
-Add `--evaluate-only` to print the scores without publishing, or see `--help` for the sources, horizons and test windows. A sensor needs a week of history before it is used for training, so the live Minnesota sensors join after their first week; retrain to include them.
+Add `--evaluate-only` to print the scores without publishing, or see `--help` for the targets, horizons and test windows.
 
-Open http://localhost:5173, choose a region, pick a sensor on the map and a model, click **Backtest window** to score that model over the period, or **Forecast next hour** to forecast forward from the newest reading. The **Model accuracy** panel shows the walk-forward scores and the **Data feeds** panel shows whether each feed is running.
-
-To run a one-off ingestion instead of waiting for the scheduler:
+The poller keeps every file it downloads in `data/raw/pems/d7`. To rebuild the database from those files (after `docker compose down -v`, for example):
 
 ```bash
-docker compose run --rm ingest --source webtris --incremental
+docker compose run --rm ingest-live --load-dir /data/pems --once
+```
+
+To try the dashboard without waiting for live history, load two weeks of synthetic data:
+
+```bash
+docker compose run --rm ingest --source synthetic --days 14
+```
+
+The live feed keeps only about 35 minutes, so to start with real history, download District 7
+"Station 5-Minute" files from the [PeMS Clearinghouse](https://pems.dot.ca.gov/?dnode=Clearinghouse)
+(free account, one file per day) and load them:
+
+```bash
+cd services/ingest && .venv/bin/python -m ingest.clearinghouse ~/Downloads/d07_text_station_5min_*.txt.gz
 ```
 
 ## Data sources
 
 | Source | Description |
 | --- | --- |
-| `mndot` (live) | [Minnesota DOT](https://www.dot.state.mn.us/) freeway detectors in the Twin Cities, published as public XML snapshots every 30 seconds. No API key required. Station flow is published per lane and stored as the total across lanes. Run with `python -m ingest.live`. |
-| `webtris` (default) | [National Highways WebTRIS](https://webtris.nationalhighways.co.uk/api/swagger/ui/index): 15-minute traffic counts and average speeds from motorway loop detectors in England. No API key required. Data is published several months after it is recorded. Contains public sector information licensed under the Open Government Licence v3.0. |
+| `pems` (live) | [Caltrans PeMS](https://pems.dot.ca.gov/) District 7: mainline detector stations on every freeway in Los Angeles County, from the public 5-minute feed and station list. No API key required. Counts are published per 5 minutes and stored as vehicles per hour across all lanes. Run with `python -m ingest.live`. |
 | `synthetic` | Generated rush-hour patterns for five Los Angeles freeway locations, with injected sensor faults. For offline development and tests only. |
 
 New sources plug in by implementing the `Source` interface in `services/ingest/ingest/sources/`.
@@ -152,15 +162,7 @@ Schema changes go in a new numbered file in `db/migrations/`; see [db/README.md]
 
 ## Model results
 
-Walk-forward test on 12 London motorway sensors (WebTRIS, 15-minute data, April 8 to June 29, 2026), measured on December 7, 2026. The last three weeks were split into three one-week test windows. For each window, a model was trained only on examples whose actual flow was known before the window started, and then scored on every forecast made from inside it. All three models were scored on the same 71,610 forecasts.
-
-| Horizon | XGBoost MAE | Seasonal average MAE | Last value MAE | XGBoost vs. better baseline |
-| --- | --- | --- | --- | --- |
-| 15 min | **107.6** | 154.2 | 135.1 | 20% lower |
-| 30 min | **119.0** | 154.2 | 189.8 | 23% lower |
-| 60 min | **132.3** | 154.5 | 293.7 | 14% lower |
-
-MAE is in vehicles per hour. XGBoost also has the lowest RMSE at every horizon, and it won in each of the three test weeks. Full results, including RMSE, MAPE, per-week scores and caveats, are in [docs/RESULTS.md](docs/RESULTS.md).
+None yet for Los Angeles. The PeMS feed has no public archive, so history starts when the poller does, and a fair walk-forward test needs about four weeks of it. [docs/RESULTS.md](docs/RESULTS.md) describes the evaluation and will hold the measured results, with their date, once that data exists.
 
 ## API
 
@@ -170,15 +172,18 @@ MAE is in vehicles per hour. XGBoost also has the lowest RMSE at every horizon, 
 | GET | `/api/sensors` | All sensors, each with `latestReadingAt` |
 | GET | `/api/sensors/:id` | One sensor |
 | GET | `/api/sensors/:id/readings?hours=24` | Readings in the last `hours` before the newest reading, oldest first |
-| GET | `/api/sensors/:id/predictions?hours=24&horizon=15&model=xgboost` | One model's predictions after the newest reading (cached) |
-| GET | `/api/sensors/:id/comparison?hours=24&horizon=15&model=xgboost` | One model's actual vs. predicted series with MAE, RMSE and MAPE |
-| POST | `/api/sensors/:id/forecast` | Forecast forward from the newest reading. Body: `{ "model": "xgboost", "horizonsMinutes": [15, 30, 60] }` |
-| POST | `/api/sensors/:id/backfill` | Backtest over past data. Body: `{ "model": "xgboost", "hours": 168, "horizonsMinutes": [15, 30, 60], "stepMinutes": 15 }` |
-| GET | `/api/models` | The active version of each model, with the walk-forward scores recorded when it was trained |
-| GET | `/api/ingestion-runs?source=mndot&limit=50` | Ingestion audit log, newest first, with rejection reasons |
+| GET | `/api/sensors/:id/predictions?hours=24&horizon=15&model=xgboost&target=speed` | One model's predictions after the newest reading (cached) |
+| GET | `/api/sensors/:id/comparison?hours=24&horizon=15&model=xgboost&target=speed` | One model's actual vs. predicted series with MAE, RMSE and MAPE, and `upcoming`: the newest forecast run, every horizon |
+| GET | `/api/sensors/:id/outlook?target=speed&pastHours=24&hours=24` | Typical values in 15-minute steps around the newest reading: the mean at the same weekday and time of day over the last four weeks (any day when that weekday has none) |
+| POST | `/api/sensors/:id/forecast` | Forecast forward from the newest reading. Body: `{ "model": "xgboost", "target": "speed", "horizonsMinutes": [15, 30, 60] }` |
+| POST | `/api/sensors/:id/backfill` | Backtest over past data. Body: `{ "model": "xgboost", "target": "speed", "hours": 168, "horizonsMinutes": [15, 30, 60], "stepMinutes": 15 }` |
+| GET | `/api/congestion?source=pems&model=baseline` | Every station's speed, free-flow speed and congestion level now and 15, 30 and 60 minutes ahead (cached) |
+| GET | `/api/traffic?source=pems&model=baseline&at=2026-12-07T20:00:00Z` | Every station's speed and congestion level at one time, for the map. `mode` says what it is: `live` (newest readings), `history` (measured at a past time), `forecast` (the speed model, 15, 30 or 60 minutes after the newest reading) or `typical` (any other time up to a week ahead). Stations that were not measuring take their speed from measuring stations within 2 miles on the same road and direction (`inferred: true`); where there are none, live and past times use Caltrans' estimate (`estimated: true`). `at` may be up to 28 days back |
+| GET | `/api/models` | The active version of each model for each target, with the walk-forward scores recorded when it was trained |
+| GET | `/api/ingestion-runs?source=pems&limit=50` | Ingestion audit log, newest first, with rejection reasons |
 | GET | `/api/ingestion-runs/summary?hours=24` | Each feed's health (`healthy`, `stale` or `failing`), last run, newest reading and totals for the window |
 
-Models are `xgboost`, `baseline` (seasonal average) and `persistence` (last value); `model` defaults to `baseline`. Responses that depend on time include an `asOf` field with the sensor's newest reading. A feed counts as stale after missing three expected runs; the expected interval per source comes from `FEED_SCHEDULES` (default `mndot=5,webtris=360`, in minutes). The forecast worker's models come from `FORECAST_MODELS` (default in Docker Compose: `baseline,persistence,xgboost`); models without a trained version yet are skipped. The model service also exposes `GET /health`, `GET /models`, `POST /predict` and `POST /predict/backfill` on port 8000.
+Models are `xgboost`, `baseline` (seasonal average) and `persistence` (last value); `model` defaults to `baseline`. Targets are `flow` (vehicles per hour, the default) and `speed` (mph). Responses that depend on time include an `asOf` field with the sensor's newest reading. A feed counts as stale after missing three expected runs; the expected interval per source comes from `FEED_SCHEDULES` (default `pems=5`, in minutes). The forecast worker's models and targets come from `FORECAST_MODELS` (default in Docker Compose: `baseline,persistence,xgboost`) and `FORECAST_TARGETS` (default `flow,speed`); models without a trained version yet are skipped. The model service also exposes `GET /health`, `GET /models`, `POST /predict` and `POST /predict/backfill` on port 8000.
 
 ## Running tests
 
@@ -218,7 +223,7 @@ docker run -d --name traffic-testdb -e POSTGRES_USER=test -e POSTGRES_PASSWORD=t
 export TEST_DATABASE_URL=postgresql://test:test@localhost:15433/test
 ```
 
-End-to-end smoke test (starts the API and its dependencies, ingests synthetic data, then checks forecasting, backtesting, caching, training and publishing XGBoost, backtesting it through the API, and the ingestion audit; needs `curl` and `jq`):
+End-to-end smoke test (starts the API and its dependencies, ingests synthetic data, then checks forecasting, backtesting, caching, congestion levels, training and publishing XGBoost, backtesting it through the API, and the ingestion audit; needs `curl` and `jq`; it does not use the live feed):
 
 ```bash
 docker compose up -d --build api && scripts/smoke-test.sh

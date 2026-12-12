@@ -57,6 +57,7 @@ services:
       DATABASE_URL: postgres://traffic:traffic@postgres:5432/traffic
       REDIS_URL: redis://redis:6379
       ML_SERVICE_URL: http://ml:8000
+      FEED_SCHEDULES: pems=5
     ports:
       - "4000:4000"
     depends_on:
@@ -67,24 +68,18 @@ services:
       ml:
         condition: service_started
 
-  # Keeps the database current: pulls new WebTRIS data every 6 hours.
-  # The first run backfills several months, so it takes a few minutes.
-  ingest-scheduler:
-    build: ./services/ingest
-    command: ["--source", "webtris", "--incremental", "--every", "6h"]
-    environment:
-      DATABASE_URL: postgresql://traffic:traffic@postgres:5432/traffic
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-    restart: unless-stopped
-
-  # Live data: polls the Minnesota DOT feed every 20 seconds and stores 5-minute readings.
+  # Live data: stores every 5-minute file Caltrans PeMS publishes for Los Angeles County freeways.
+  # The feed keeps only the last ~35 minutes and has no public archive, so history exists only from when
+  # this started. A copy of every file is kept in ./data/raw/pems/d7, so the database can be rebuilt with:
+  #   docker compose run --rm ingest-live --load-dir /data/pems --once
   ingest-live:
     build: ./services/ingest
     entrypoint: ["python", "-m", "ingest.live"]
+    command: ["--raw-dir", "/data/pems"]
     environment:
       DATABASE_URL: postgresql://traffic:traffic@postgres:5432/traffic
+    volumes:
+      - ./data/raw/pems/d7:/data/pems
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -98,7 +93,8 @@ services:
       DATABASE_URL: postgres://traffic:traffic@postgres:5432/traffic
       REDIS_URL: redis://redis:6379
       ML_SERVICE_URL: http://ml:8000
-      FORECAST_SOURCES: mndot
+      FORECAST_SOURCES: pems
+      FORECAST_TARGETS: flow,speed
       # Models without an active version (XGBoost before its first training run) are skipped.
       FORECAST_MODELS: baseline,persistence,xgboost
       FORECAST_INTERVAL_SECONDS: 60
@@ -111,7 +107,8 @@ services:
         condition: service_started
     restart: unless-stopped
 
-  # Trains XGBoost on the stored readings, scores it walk-forward against both baselines and publishes it.
+  # Trains XGBoost (flow and speed) on the stored readings, scores it walk-forward against both baselines
+  # and publishes it. It needs a few weeks of live data to beat the baselines.
   # Run with: docker compose run --rm train   (add --evaluate-only to just print the scores)
   # The model service picks up the new version without a restart.
   train:
@@ -127,7 +124,8 @@ services:
         condition: service_completed_successfully
     profiles: ["jobs"]
 
-  # One-shot ingestion job. Run with: docker compose run --rm ingest --source webtris --incremental
+  # Synthetic Los Angeles data for trying the dashboard without waiting for live history.
+  # Run with: docker compose run --rm ingest --source synthetic
   ingest:
     build: ./services/ingest
     environment:

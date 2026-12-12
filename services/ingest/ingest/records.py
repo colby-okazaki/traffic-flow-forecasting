@@ -14,6 +14,8 @@ class SensorRecord:
     longitude: float
     lanes: int | None
     source: str
+    # Miles along the road (Caltrans absolute postmile); orders a road's sensors for drawing it as a line.
+    postmile: float | None = None
 
 
 @dataclass(frozen=True)

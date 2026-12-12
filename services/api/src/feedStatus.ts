@@ -16,7 +16,7 @@ export interface FeedStatus extends SourceRunStats {
 export const MISSED_RUNS_BEFORE_STALE = 3;
 
 /**
- * Parse "mndot=5,webtris=360" (minutes between expected runs per source).
+ * Parse "pems=5,synthetic=60" (minutes between expected runs per source).
  * Sources not listed run on demand and are never reported stale.
  */
 export function parseSchedules(text: string): Record<string, number> {

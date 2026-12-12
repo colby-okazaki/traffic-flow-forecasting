@@ -4,13 +4,15 @@ import { parseSchedules } from "./feedStatus.js";
 const schema = z.object({
   PORT: z.coerce.number().int().positive().default(4000),
   DATABASE_URL: z.string().default("postgres://traffic:traffic@localhost:5432/traffic"),
-  REDIS_URL: z.string().default("redis://localhost:6379"),
-  ML_SERVICE_URL: z.string().url().default("http://localhost:8000"),
+  // Both optional: without Redis the API caches in memory; without the model service it serves only
+  // forecasts already stored (as when hosted, where a scheduled job makes them).
+  REDIS_URL: z.string().url().optional(),
+  ML_SERVICE_URL: z.string().url().optional(),
   PREDICTION_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(300),
   // Minutes between expected ingestion runs per source; a feed that misses several in a row is reported stale.
   FEED_SCHEDULES: z
     .string()
-    .default("mndot=5,webtris=360")
+    .default("pems=5")
     .transform((text, ctx) => {
       try {
         return parseSchedules(text);

@@ -64,12 +64,13 @@ def booster(dataset):
 def history(series: Series, upto: int) -> list[Observation]:
     return [
         Observation(datetime.fromtimestamp(int(t), tz=timezone.utc), float(f))
-        for t, f in zip(series.times[: upto + 1], series.flows[: upto + 1])
+        for t, f in zip(series.times[: upto + 1], series.values[: upto + 1])
     ]
 
 
-def publish(booster, model_dir, version: str, features=FEATURE_NAMES):
-    return save_artifact(booster, {"name": "xgboost", "version": version, "feature_names": list(features)}, model_dir)
+def publish(booster, model_dir, version: str, features=FEATURE_NAMES, target="flow"):
+    meta = {"name": "xgboost", "target": target, "version": version, "feature_names": list(features)}
+    return save_artifact(booster, meta, model_dir)
 
 
 class TestTraining:
@@ -91,6 +92,16 @@ class TestTraining:
         evaluation = train.walk_forward(ds, folds=2, fold_days=3)
         starts = [datetime.fromisoformat(f["test_from"]).timestamp() for f in evaluation["folds"]]
         assert all(last_target < start for last_target, start in zip(seen, starts))
+
+    def test_speed_evaluation_scores_congestion_levels(self, dataset):
+        _, ds = dataset
+        evaluation = train.walk_forward(ds, folds=1, fold_days=3, target="speed")
+        assert evaluation["units"] == "mph"
+        for h, metrics in evaluation["congestion"].items():
+            assert metrics["xgboost"]["n"] == metrics["persistence"]["n"] == evaluation["horizons"][h]["xgboost"]["n"]
+            assert 0 <= metrics["xgboost"]["accuracy"] <= 100
+        assert "Level accuracy" in train.report(evaluation)
+        assert "congestion" not in train.walk_forward(ds, folds=1, fold_days=3, target="flow")
 
     def test_needs_enough_history(self):
         with pytest.raises(ValueError, match="history"):
@@ -120,7 +131,7 @@ class TestForecaster:
     def test_forecasts_are_never_negative(self, booster):
         obs = [Observation(MONDAY + timedelta(minutes=15 * i), 0.0) for i in range(200)]
         points = XGBoostForecaster(booster, "x", FEATURE_NAMES).predict(obs, [15, 60])
-        assert all(p.predicted_flow >= 0 for p in points)
+        assert all(p.predicted_value >= 0 for p in points)
 
     def test_rejects_an_artifact_trained_on_other_features(self, booster):
         with pytest.raises(ValueError, match="retrain"):
@@ -136,6 +147,16 @@ class TestServing:
         publish(booster, tmp_path, "2026-12-02T00-00-00")
         assert registry.get("xgboost").version == "2026-12-02T00-00-00"
 
+    def test_flow_and_speed_models_load_from_separate_artifacts(self, booster, tmp_path):
+        registry = default_registry(tmp_path)
+        publish(booster, tmp_path, "2026-12-03T00-00-00", target="speed")
+        assert registry.get("xgboost", "flow") is None
+        speed = registry.get("xgboost", "speed")
+        assert (speed.version, speed.target) == ("2026-12-03T00-00-00", "speed")
+        publish(booster, tmp_path, "2026-12-01T00-00-00")
+        assert registry.get("xgboost").version == "2026-12-01T00-00-00"
+        assert {(m["name"], m["target"]) for m in registry.list()} >= {("xgboost", "flow"), ("xgboost", "speed")}
+
     def test_a_bad_artifact_leaves_the_other_models_working(self, booster, tmp_path):
         publish(booster, tmp_path, "2026-12-01T00-00-00", features=["old_feature"])
         registry = default_registry(tmp_path)
@@ -146,13 +167,13 @@ class TestServing:
         sensors, _ = dataset
         publish(booster, tmp_path, "2026-12-01T00-00-00")
         client = TestClient(create_app(default_registry(tmp_path)))
-        assert {"name": "xgboost", "version": "2026-12-01T00-00-00"} in client.get("/health").json()["models"]
+        assert {"name": "xgboost", "version": "2026-12-01T00-00-00", "target": "flow"} in client.get("/health").json()["models"]
         obs = history(sensors["s0"], upto=29 * 96)[-28 * 96 :]
         body = {
             "sensor_id": "s0",
             "model": "xgboost",
             "horizons_minutes": [15, 30, 60],
-            "history": [{"observed_at": o.observed_at.isoformat(), "flow_vph": o.flow_vph} for o in obs],
+            "history": [{"observed_at": o.observed_at.isoformat(), "flow_vph": o.value} for o in obs],
         }
         res = client.post("/predict", json=body)
         assert res.status_code == 200, res.text

@@ -7,7 +7,7 @@ from .base import ForecastPoint, Observation
 
 
 class PersistenceForecaster:
-    """Baseline: flow stays at its latest reading.
+    """Baseline: flow or speed stays at its latest reading.
 
     Traffic changes slowly over a few minutes, so this is hard to beat at short horizons.
     A learned model has to beat both this and the seasonal average.
@@ -24,7 +24,7 @@ class PersistenceForecaster:
             ForecastPoint(
                 target_time=last.observed_at + timedelta(minutes=h),
                 horizon_minutes=h,
-                predicted_flow=round(last.flow_vph, 1),
+                predicted_value=round(last.value, 1),
             )
             for h in horizons_minutes
         ]

@@ -1,8 +1,8 @@
 from .base import Source
 from .synthetic import SyntheticSource
-from .webtris import WebTrisSource
 
-SOURCES: dict[str, type] = {"synthetic": SyntheticSource, "webtris": WebTrisSource}
+# Batch sources for `python -m ingest.main`. The live Los Angeles feed (Caltrans PeMS) runs as `python -m ingest.live`.
+SOURCES: dict[str, type] = {"synthetic": SyntheticSource}
 
 
 def get_source(name: str, **kwargs) -> Source:
@@ -12,4 +12,4 @@ def get_source(name: str, **kwargs) -> Source:
     return SOURCES[name](**kwargs)
 
 
-__all__ = ["SOURCES", "Source", "SyntheticSource", "WebTrisSource", "get_source"]
+__all__ = ["SOURCES", "Source", "SyntheticSource", "get_source"]

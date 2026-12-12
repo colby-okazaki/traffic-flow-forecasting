@@ -13,14 +13,14 @@ def upsert_sensors(conn: psycopg.Connection, sensors: Sequence[SensorRecord]) ->
     with conn.cursor() as cur:
         cur.executemany(
             """
-            INSERT INTO sensors (id, name, road, direction, latitude, longitude, lanes, source)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO sensors (id, name, road, direction, latitude, longitude, lanes, source, postmile)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (id) DO UPDATE SET
                 name = EXCLUDED.name, road = EXCLUDED.road, direction = EXCLUDED.direction,
                 latitude = EXCLUDED.latitude, longitude = EXCLUDED.longitude,
-                lanes = EXCLUDED.lanes, source = EXCLUDED.source
+                lanes = EXCLUDED.lanes, source = EXCLUDED.source, postmile = EXCLUDED.postmile
             """,
-            [(s.id, s.name, s.road, s.direction, s.latitude, s.longitude, s.lanes, s.source) for s in sensors],
+            [(s.id, s.name, s.road, s.direction, s.latitude, s.longitude, s.lanes, s.source, s.postmile) for s in sensors],
         )
 
 
@@ -44,6 +44,44 @@ def insert_readings(conn: psycopg.Connection, readings: Sequence[ReadingRecord])
             """
         )
         return cur.rowcount
+
+
+def insert_estimates(conn: psycopg.Connection, estimates: Sequence[ReadingRecord]) -> int:
+    """Caltrans' estimates for stations that are not measuring; idempotent like insert_readings."""
+    with conn.cursor() as cur:
+        cur.execute("CREATE TEMP TABLE staging_estimates (LIKE estimates INCLUDING DEFAULTS) ON COMMIT DROP")
+        with cur.copy("COPY staging_estimates (sensor_id, observed_at, flow_vph, speed_mph) FROM STDIN") as copy:
+            for e in estimates:
+                copy.write_row((e.sensor_id, e.observed_at, round(e.flow_vph), e.speed_mph))
+        cur.execute("INSERT INTO estimates SELECT * FROM staging_estimates ON CONFLICT (sensor_id, observed_at) DO NOTHING")
+        return cur.rowcount
+
+
+def refresh_estimates(
+    conn: psycopg.Connection,
+    source: str,
+    keep_hours: int = 28 * 24,
+    percentile: float = 0.85,
+    min_days: int = 3,
+    reference_mph: float = 65.0,
+) -> None:
+    """Drop estimates older than `keep_hours` and store each station's free-flow speed over the rest, by the
+    API's rule for measured readings (services/api/src/congestion.ts): the 85th percentile once there are
+    `min_days` of history, and the 65 mph reference before that."""
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM estimates WHERE observed_at < now() - make_interval(hours => %s)", (keep_hours,))
+        cur.execute(
+            """
+            UPDATE sensors s
+               SET estimate_free_flow_mph = CASE WHEN ff.span >= make_interval(days => %s) THEN ff.speed ELSE %s END
+              FROM (SELECT e.sensor_id,
+                           percentile_cont(%s) WITHIN GROUP (ORDER BY e.speed_mph) AS speed,
+                           max(e.observed_at) - min(e.observed_at) AS span
+                      FROM estimates e WHERE e.speed_mph IS NOT NULL GROUP BY e.sensor_id) ff
+             WHERE s.id = ff.sensor_id AND s.source = %s
+            """,
+            (min_days, reference_mph, percentile, source),
+        )
 
 
 def latest_reading_time(conn: psycopg.Connection, source: str) -> datetime | None:

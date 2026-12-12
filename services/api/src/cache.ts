@@ -58,4 +58,10 @@ export class MemoryCache implements Cache {
   }
 
   async ping(): Promise<void> {}
+
+  async close(): Promise<void> {}
+}
+
+export function cacheFor(url: string | undefined): Cache {
+  return url ? new RedisCache(url) : new MemoryCache();
 }

@@ -16,7 +16,7 @@ pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="TEST_DATABASE_URL not 
 
 MIGRATIONS = Path(__file__).resolve().parents[3] / "db" / "migrations"
 T0 = datetime(2026, 6, 1, 7, 0, tzinfo=timezone.utc)
-SENSOR = SensorRecord("webtris-1", "M4 Westbound (1A)", "M4", "W", 51.49, -0.45, None, "webtris")
+SENSOR = SensorRecord("pems-717046", "I-405 Northbound: Wilshire Blvd", "I-405", "N", 34.059, -118.448, 5, "pems", 31.2)
 
 
 @pytest.fixture()
@@ -32,7 +32,7 @@ def conn():
 
 
 def readings(n: int, start: datetime = T0) -> list[ReadingRecord]:
-    return [ReadingRecord("webtris-1", start + timedelta(minutes=15 * i), 1000 + i, 60.0, None) for i in range(n)]
+    return [ReadingRecord("pems-717046", start + timedelta(minutes=5 * i), 1000 + i, 60.0, None) for i in range(n)]
 
 
 def test_insert_is_idempotent_and_tracks_latest_reading(conn):
@@ -45,7 +45,7 @@ def test_insert_is_idempotent_and_tracks_latest_reading(conn):
     assert db.insert_readings(conn, readings(12)) == 4
     conn.commit()
 
-    assert db.latest_reading_time(conn, "webtris") == T0 + timedelta(minutes=15 * 11)
+    assert db.latest_reading_time(conn, "pems") == T0 + timedelta(minutes=5 * 11)
     assert db.latest_reading_time(conn, "synthetic") is None
 
 
@@ -55,14 +55,14 @@ def test_sensor_upsert_updates_metadata(conn):
     db.upsert_sensors(conn, [SENSOR])
     db.upsert_sensors(conn, [SensorRecord(**{**SENSOR.__dict__, "name": "Renamed"})])
     conn.commit()
-    (name,) = conn.execute("SELECT name FROM sensors WHERE id = 'webtris-1'").fetchone()
+    (name,) = conn.execute("SELECT name FROM sensors WHERE id = 'pems-717046'").fetchone()
     assert name == "Renamed"
 
 
 def test_ingestion_runs_are_audited(conn):
     from ingest import db
 
-    run_id = db.start_run(conn, "webtris")
+    run_id = db.start_run(conn, "pems")
     db.finish_run(conn, run_id, status="succeeded", inserted=10, reasons={"duplicate": 2, "impossible_speed": 1, "missing_flow": 0})
     status, inserted, rejected, reasons, finished = conn.execute(
         "SELECT status, rows_inserted, rows_rejected, rejected_reasons, finished_at FROM ingestion_runs WHERE id = %s",
@@ -73,33 +73,35 @@ def test_ingestion_runs_are_audited(conn):
     assert finished is not None
 
 
-def test_live_ingester_audits_each_interval_with_reasons(conn):
-    from ingest.live import FiveMinuteAggregator, LiveIngester
-
-    sensor = SensorRecord("mndot-S1", "I-94 Eastbound at Somewhere", "I-94", "E", 44.95, -93.1, 4, "mndot")
-    ingester = LiveIngester(feed=None, conn=conn)
-    ingester.sensors = [sensor]
-    ingester.aggregator = FiveMinuteAggregator([sensor])
-    ingester.aggregator.dropped_incomplete = 2  # two thin station-intervals since the last flush
+def test_live_ingester_audits_each_file_with_reasons(conn):
     from ingest import db
+    from ingest.live import LiveIngester
 
-    db.upsert_sensors(conn, [sensor])
+    sensors = [SENSOR, SensorRecord("pems-717047", "I-10 Westbound: Alameda St", "I-10", "W", 34.03, -118.27, 4, "pems")]
+    ingester = LiveIngester(feed=None, conn=conn)
+    ingester.sensors = sensors
+    db.upsert_sensors(conn, sensors)
     conn.commit()
-    ingester.store(
-        [
-            ReadingRecord("mndot-S1", T0, 4000, 61.0, 0.08),
-            ReadingRecord("mndot-S1", T0 + timedelta(minutes=5), 4100, 250.0, 0.08),  # impossible speed
-        ]
-    )
-    ingester.aggregator.dropped_incomplete = 3
-    ingester.store([])  # an interval where every station was dropped
+    measured = "717046,452,.11,59,1,1,59,,0,50,100\n"
+    ingester.store("a", "12/07/2026 10:50:00\n" + measured + "717047,459,.10,59.6,1,1,59.6,,0,0,0\n")
+    ingester.store("b", "12/07/2026 10:55:00\n717046,452,.11,250,1,1,250,,0,50,100\n")  # impossible speed
+    ingester.store("c", "12/07/2026 10:50:00\n" + measured)  # the same interval again
     rows = conn.execute(
         "SELECT status, rows_inserted, rows_rejected, rejected_reasons FROM ingestion_runs ORDER BY id"
     ).fetchall()
     assert rows == [
-        ("succeeded", 1, 3, {"impossible_speed": 1, "incomplete_interval": 2}),
-        ("succeeded", 0, 3, {"incomplete_interval": 3}),
+        ("succeeded", 1, 1, {"imputed": 1}),
+        ("succeeded", 0, 1, {"impossible_speed": 1}),
+        ("succeeded", 0, 0, {}),
     ]
+    flow, speed = conn.execute("SELECT flow_vph, speed_mph FROM readings").fetchone()
+    assert (flow, speed) == (452 * 12, 59.0)
+    # The estimated station is not a reading, but is kept for the map, with its free-flow speed: 65 mph
+    # until it has days of estimates to take a percentile over.
+    assert conn.execute("SELECT sensor_id, flow_vph, speed_mph FROM estimates").fetchall() == [("pems-717047", 459 * 12, 59.6)]
+    ingester.refresh_estimates(datetime.now(timezone.utc))
+    ff = conn.execute("SELECT id, estimate_free_flow_mph FROM sensors ORDER BY id").fetchall()
+    assert [(i, round(v, 1) if v else v) for i, v in ff] == [("pems-717046", None), ("pems-717047", 65.0)]
 
 
 def test_schema_rejects_impossible_values(conn):
@@ -111,32 +113,32 @@ def test_schema_rejects_impossible_values(conn):
     conn.commit()
     with pytest.raises(psycopg.errors.CheckViolation):
         conn.execute(
-            "INSERT INTO readings (sensor_id, observed_at, flow_vph, speed_mph) VALUES ('webtris-1', now(), 100, 500)"
+            "INSERT INTO readings (sensor_id, observed_at, flow_vph, speed_mph) VALUES ('pems-717046', now(), 100, 500)"
         )
     conn.rollback()
 
 
 class _BrokenSource:
-    name = "webtris"
+    name = "synthetic"
     default_lookback_days = 1
 
     def sensors(self):
         return [SENSOR]
 
     def readings(self, start, end):
-        raise ConnectionError("WebTRIS returned HTTP 503")
+        raise ConnectionError("source returned HTTP 503")
 
 
 def test_a_failed_download_is_recorded_as_a_failed_run(conn, monkeypatch):
     from ingest import main
 
     monkeypatch.setattr(main, "get_source", lambda name: _BrokenSource())
-    args = main.parse_args(["--source", "webtris", "--database-url", DATABASE_URL])
+    args = main.parse_args(["--source", "synthetic", "--database-url", DATABASE_URL])
     with pytest.raises(ConnectionError):
         main.run_once(args)
 
     status, error, finished = conn.execute("SELECT status, error, finished_at FROM ingestion_runs").fetchone()
-    assert (status, error) == ("failed", "WebTRIS returned HTTP 503")
+    assert (status, error) == ("failed", "source returned HTTP 503")
     assert finished is not None
 
 
@@ -146,10 +148,45 @@ def test_a_successful_run_stores_rows_and_reasons(conn, monkeypatch):
     class _Source(_BrokenSource):
         def readings(self, start, end):
             yield from readings(3, start=end - timedelta(hours=1))
-            yield ReadingRecord("webtris-1", end, -5, 60.0, None)  # negative flow
+            yield ReadingRecord("pems-717046", end, -5, 60.0, None)  # negative flow
 
     monkeypatch.setattr(main, "get_source", lambda name: _Source())
-    assert main.run_once(main.parse_args(["--source", "webtris", "--database-url", DATABASE_URL])) == 0
+    assert main.run_once(main.parse_args(["--source", "synthetic", "--database-url", DATABASE_URL])) == 0
 
     row = conn.execute("SELECT status, rows_inserted, rows_rejected, rejected_reasons FROM ingestion_runs").fetchone()
     assert row == ("succeeded", 3, 1, {"negative_flow": 1})
+
+
+def test_clearinghouse_day_is_stored_once_and_audited(conn, tmp_path):
+    import gzip
+
+    from ingest import db
+    from ingest.clearinghouse import load_file
+
+    db.upsert_sensors(conn, [SENSOR])
+    conn.commit()
+    path = tmp_path / "d07_text_station_5min_2026_11_30.txt.gz"
+    with gzip.open(path, "wt") as f:
+        f.write("11/30/2026 17:05:00,717046,7,405,N,ML,.5,50,100,452,.1109,59.0\n")
+        f.write("11/30/2026 17:10:00,717046,7,405,N,ML,.5,50,0,452,.1109,59.0\n")
+    assert load_file(path, [SENSOR], conn) == (1, {"imputed": 1})
+    assert load_file(path, [SENSOR], conn)[0] == 0  # loading the same day again adds nothing
+    assert conn.execute("SELECT count(*) FROM readings").fetchone()[0] == 1
+    runs = conn.execute("SELECT status, rows_inserted FROM ingestion_runs ORDER BY id").fetchall()
+    assert runs == [("succeeded", 1), ("succeeded", 0)]
+
+
+def test_prune_keeps_only_what_each_retention_allows(conn):
+    from ingest import db
+    from ingest.prune import prune, retention_from_env
+
+    db.upsert_sensors(conn, [SENSOR])
+    now = datetime.now(timezone.utc)
+    db.insert_readings(conn, readings(1, now - timedelta(days=100)) + readings(1, now - timedelta(days=1)))
+    db.insert_estimates(conn, [ReadingRecord("pems-717046", now - timedelta(hours=30), 1000, 60.0, None)])
+    conn.commit()
+    keep = retention_from_env({"RETAIN_READINGS_DAYS": "90", "RETAIN_ESTIMATES_HOURS": "24"})
+    assert keep == {"readings": (90, "days"), "estimates": (24, "hours")}
+    assert prune(conn, keep) == {"readings": 1, "estimates": 1}
+    assert conn.execute("SELECT count(*) FROM readings").fetchone()[0] == 1
+    assert prune(conn, {}) == {}

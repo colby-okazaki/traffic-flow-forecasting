@@ -6,18 +6,21 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from .backtest import backfill_predictions
-from .models.base import Forecaster, ForecastPoint, Observation
+from .models.base import Forecaster, ForecastPoint, Observation, Target
 from .registry import ModelRegistry, default_registry
 
 
 class HistoryPoint(BaseModel):
     observed_at: datetime
     flow_vph: float = Field(ge=0)
+    # Average speed is missing when the detector reported none, including whenever no vehicles passed.
+    speed_mph: float | None = Field(default=None, ge=0, le=120)
 
 
 class PredictRequest(BaseModel):
     sensor_id: str
     model: str = "baseline"
+    target: Target = "flow"
     horizons_minutes: list[int] = Field(default=[15, 30, 60], min_length=1, max_length=12)
     history: list[HistoryPoint] = Field(min_length=1)
 
@@ -39,19 +42,29 @@ class BackfillRequest(PredictRequest):
 class PredictPoint(BaseModel):
     target_time: datetime
     horizon_minutes: int
-    predicted_flow: float
+    predicted_value: float
 
 
 class PredictResponse(BaseModel):
     sensor_id: str
     model: str
     model_version: str
+    target: Target
     points: list[PredictPoint]
+
+
+def series_for(target: Target, history: list[HistoryPoint]) -> list[Observation]:
+    """The readings of the series being forecast, oldest first. Readings without a speed are skipped for speed."""
+    if target == "flow":
+        values = ((h.observed_at, h.flow_vph) for h in history)
+    else:
+        values = ((h.observed_at, h.speed_mph) for h in history if h.speed_mph is not None)
+    return sorted((Observation(observed_at=t, value=v) for t, v in values), key=lambda o: o.observed_at)
 
 
 def create_app(registry: ModelRegistry | None = None) -> FastAPI:
     registry = registry or default_registry()
-    app = FastAPI(title="Traffic Flow Forecasting ML Service", version="0.1.0")
+    app = FastAPI(title="Traffic Flow Forecasting ML Service", version="0.2.0")
 
     @app.get("/health")
     def health() -> dict[str, object]:
@@ -62,13 +75,12 @@ def create_app(registry: ModelRegistry | None = None) -> FastAPI:
         return registry.list()
 
     def resolve(req: PredictRequest) -> tuple[Forecaster, list[Observation]]:
-        model = registry.get(req.model)
+        model = registry.get(req.model, req.target)
         if model is None:
-            raise HTTPException(status_code=404, detail=f"Unknown model '{req.model}'")
-        history = sorted(
-            (Observation(observed_at=h.observed_at, flow_vph=h.flow_vph) for h in req.history),
-            key=lambda o: o.observed_at,
-        )
+            raise HTTPException(status_code=404, detail=f"Unknown {req.target} model '{req.model}'")
+        history = series_for(req.target, req.history)
+        if not history:
+            raise HTTPException(status_code=422, detail=f"history has no {req.target} readings")
         return model, history
 
     def respond(req: PredictRequest, model: Forecaster, points: list[ForecastPoint]) -> PredictResponse:
@@ -76,6 +88,7 @@ def create_app(registry: ModelRegistry | None = None) -> FastAPI:
             sensor_id=req.sensor_id,
             model=model.name,
             model_version=model.version,
+            target=req.target,
             points=[PredictPoint(**p.__dict__) for p in points],
         )
 

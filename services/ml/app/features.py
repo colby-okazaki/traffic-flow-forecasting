@@ -5,9 +5,10 @@ inputs when it is trained, when it is backtested and when it forecasts live. Eac
 sees the readings in the WINDOW_DAYS before it, which is the history the API sends with every
 forecast request.
 
-Flow features and the target are divided by the sensor's mean flow over that window. That puts
-a quiet two-lane road and a busy motorway on the same scale, so one model can learn from (and
-forecast for) every sensor, including sensors it has never seen.
+The series is either flow (veh/h) or average speed (mph); the features are the same for both.
+Value features and the target are divided by the sensor's mean over that window. That puts a quiet
+two-lane road and a busy freeway on the same scale, so one model can learn from (and forecast
+for) every sensor, including sensors it has never seen.
 
 Times are epoch seconds in UTC; weekday and time-of-day are UTC too, like the seasonal baseline.
 """
@@ -47,8 +48,8 @@ FEATURE_NAMES: tuple[str, ...] = (
     "step_minutes",
 )
 
-# Columns measured in vehicles per hour; these are divided by the per-row scale.
-FLOW_FEATURES = frozenset(FEATURE_NAMES[: FEATURE_NAMES.index("horizon_minutes")])
+# Columns in the series' own units (veh/h or mph); these are divided by the per-row scale.
+VALUE_FEATURES = frozenset(FEATURE_NAMES[: FEATURE_NAMES.index("horizon_minutes")])
 
 
 def epoch_seconds(t: datetime) -> float:
@@ -58,35 +59,35 @@ def epoch_seconds(t: datetime) -> float:
 
 @dataclass(frozen=True)
 class Series:
-    """One sensor's readings: whole epoch seconds (ascending, unique) and flow in veh/h."""
+    """One sensor's readings: whole epoch seconds (ascending, unique) and values (veh/h or mph)."""
 
     times: np.ndarray
-    flows: np.ndarray
+    values: np.ndarray
 
     @classmethod
     def from_observations(cls, history: Sequence[Observation]) -> Series:
         ordered = sorted(history, key=lambda o: epoch_seconds(o.observed_at))
         times = np.array([math.floor(epoch_seconds(o.observed_at)) for o in ordered], dtype=np.int64)
-        flows = np.array([o.flow_vph for o in ordered], dtype=np.float64)
-        return cls(times, flows)
+        values = np.array([o.value for o in ordered], dtype=np.float64)
+        return cls(times, values)
 
     def __len__(self) -> int:
         return len(self.times)
 
-    def flow_at(self, t: np.ndarray) -> np.ndarray:
-        """Flow at exactly each time in `t`, NaN where there is no reading."""
+    def value_at(self, t: np.ndarray) -> np.ndarray:
+        """Value at exactly each time in `t`, NaN where there is no reading."""
         idx = np.searchsorted(self.times, t, side="left")
         safe = np.minimum(idx, len(self.times) - 1)
         hit = (idx < len(self.times)) & (self.times[safe] == t)
-        return np.where(hit, self.flows[safe], np.nan)
+        return np.where(hit, self.values[safe], np.nan)
 
 
 @dataclass(frozen=True)
 class Features:
     """One row per (origin, horizon), origin-major."""
 
-    X: np.ndarray  # (rows, len(FEATURE_NAMES)); flow columns are divided by `scale`
-    scale: np.ndarray  # veh/h; multiply a normalised prediction by this to get flow
+    X: np.ndarray  # (rows, len(FEATURE_NAMES)); value columns are divided by `scale`
+    scale: np.ndarray  # series units; multiply a normalised prediction by this to get a value
     origin_time: np.ndarray  # epoch seconds of the newest reading the forecast may use
     target_time: np.ndarray  # epoch seconds being forecast
     horizon: np.ndarray  # minutes
@@ -96,11 +97,11 @@ class Features:
 
 
 class _Windows:
-    """Constant-time sums over time windows, using a prefix sum of the flows."""
+    """Constant-time sums over time windows, using a prefix sum of the values."""
 
     def __init__(self, series: Series) -> None:
         self.times = series.times
-        self.prefix = np.concatenate(([0.0], np.cumsum(series.flows)))
+        self.prefix = np.concatenate(([0.0], np.cumsum(series.values)))
 
     def sum_count(self, lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Sum and number of readings with lo < t <= hi, element-wise. Empty when hi <= lo."""
@@ -135,7 +136,7 @@ def build_features(series: Series, origins: np.ndarray, horizons: Sequence[int])
     scale = np.maximum(total / count, 1.0)  # count >= 1: the origin is always in its own window
 
     def visible_at(t: np.ndarray) -> np.ndarray:
-        return np.where((t <= t0) & (t > window_start), series.flow_at(t), np.nan)
+        return np.where((t <= t0) & (t > window_start), series.value_at(t), np.nan)
 
     def seasonal(anchor: np.ndarray, step: int, steps: int, first: int = 0) -> np.ndarray:
         """Mean of the visible readings in the anchor's 15-minute slot, `first..steps` steps back."""
@@ -150,7 +151,7 @@ def build_features(series: Series, origins: np.ndarray, horizons: Sequence[int])
         return _mean(acc_total, acc_count)
 
     columns: dict[str, np.ndarray] = {
-        "last": series.flows[origin_idx],
+        "last": series.values[origin_idx],
         **{f"lag_{m}m": visible_at(t0 - m * MINUTE) for m in LAG_MINUTES},
         **{f"mean_{m}m": _mean(*windows.sum_count(t0 - m * MINUTE, t0)) for m in MEAN_MINUTES},
         # The seasonal baseline's own forecast: same weekday and slot as the target.
@@ -161,7 +162,7 @@ def build_features(series: Series, origins: np.ndarray, horizons: Sequence[int])
         "same_time_1d": visible_at(target - DAY),
         "same_time_7d": visible_at(target - 7 * DAY),
     }
-    for name in FLOW_FEATURES:
+    for name in VALUE_FEATURES:
         columns[name] = columns[name] / scale
 
     angle = 2 * np.pi * (target % DAY) / DAY
@@ -180,7 +181,7 @@ def build_features(series: Series, origins: np.ndarray, horizons: Sequence[int])
 
 
 def seasonal_baseline(features: Features) -> np.ndarray:
-    """The seasonal-average baseline's forecast in veh/h, computed from the features.
+    """The seasonal-average baseline's forecast in the series' units, computed from the features.
 
     Same weekday and slot, then same slot on any day, then the last reading: identical to
     SeasonalAverageForecaster given WINDOW_DAYS of history.
@@ -193,5 +194,5 @@ def seasonal_baseline(features: Features) -> np.ndarray:
 
 
 def persistence(features: Features) -> np.ndarray:
-    """Last-value forecast in veh/h."""
+    """Last-value forecast in the series' units."""
     return features.column("last") * features.scale
