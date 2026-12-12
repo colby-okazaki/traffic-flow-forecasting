@@ -135,6 +135,12 @@ The poller keeps every file it downloads in `data/raw/pems/d7`. To rebuild the d
 docker compose run --rm ingest-live --load-dir /data/pems --once
 ```
 
+Road shapes, for drawing each freeway as a line that follows the road, are in `web/public/roads/pems.json`; `web/src/roads.ts` turns them and the levels from `/api/traffic` into coloured stretches. The dashboard does not draw them yet. The file is built once from the station list by routing between neighbouring stations over OpenStreetMap roads with the public OSRM server (about two minutes; rebuild it when stations change):
+
+```bash
+cd services/ingest && .venv/bin/python -m ingest.road_geometry --out ../../web/public/roads/pems.json
+```
+
 To try the dashboard without waiting for live history, load two weeks of synthetic data:
 
 ```bash
@@ -155,6 +161,8 @@ cd services/ingest && .venv/bin/python -m ingest.clearinghouse ~/Downloads/d07_t
 | --- | --- |
 | `pems` (live) | [Caltrans PeMS](https://pems.dot.ca.gov/) District 7: mainline detector stations on every freeway in Los Angeles County, from the public 5-minute feed and station list. No API key required. Counts are published per 5 minutes and stored as vehicles per hour across all lanes. Run with `python -m ingest.live`. |
 | `synthetic` | Generated rush-hour patterns for five Los Angeles freeway locations, with injected sensor faults. For offline development and tests only. |
+
+Road shapes are © OpenStreetMap contributors (ODbL), routed with [OSRM](https://project-osrm.org/).
 
 New sources plug in by implementing the `Source` interface in `services/ingest/ingest/sources/`.
 

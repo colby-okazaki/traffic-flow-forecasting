@@ -7,6 +7,8 @@ export interface Sensor {
   longitude: number;
   lanes: number | null;
   source: string;
+  /** Miles along the road; orders a road's sensors so the map can draw it as a line. */
+  postmile: number | null;
   latestReadingAt: string | null;
 }
 
@@ -79,6 +81,75 @@ export interface FeedStatus {
   rejectedReasons: Record<string, number>;
 }
 
+/** free: at least 85% of free-flow speed; slow: 50-85%; congested: below 50%; unknown: no current speed. */
+export type CongestionLevel = "free" | "slow" | "congested" | "unknown";
+
+export interface SpeedAt {
+  time: string;
+  speedMph: number | null;
+  level: CongestionLevel;
+}
+
+export interface SensorCongestion {
+  sensorId: string;
+  /** 85th percentile of the sensor's recent speeds: how fast traffic moves there when the road is clear. */
+  freeFlowMph: number | null;
+  /** The detector stopped measuring a while ago, so there is no current level. */
+  stale: boolean;
+  now: SpeedAt & { flowVph: number };
+  forecasts: (SpeedAt & { horizonMinutes: number })[];
+}
+
+export interface Congestion {
+  source: string;
+  model: string;
+  modelVersion: string;
+  horizonsMinutes: number[];
+  thresholds: {
+    freeFlowPercentile: number;
+    minFreeFlowDays: number;
+    referenceFreeFlowMph: number;
+    slowBelow: number;
+    congestedBelow: number;
+    staleAfterMinutes: number;
+  };
+  sensors: SensorCongestion[];
+}
+
+/** live: newest readings; history: measured at a past time; forecast: the speed model, up to an hour ahead; typical: further ahead. */
+export type TrafficMode = "live" | "history" | "forecast" | "typical";
+
+export interface SensorTraffic {
+  sensorId: string;
+  speedMph: number | null;
+  flowVph: number | null;
+  freeFlowMph: number | null;
+  level: CongestionLevel;
+  /** When it was measured, or the time it is forecast or typical for. */
+  time: string;
+  /** Typical speeds: readings averaged, and whether from the same weekday or any day. */
+  samples?: number;
+  basis?: "weekday" | "any day";
+  stale?: boolean;
+  /** Caltrans' estimate for a station that was not measuring; shown on the map only. */
+  estimated?: boolean;
+  /** Not measuring: taken from the nearest measured detectors on the same road and direction. */
+  inferred?: boolean;
+}
+
+export interface Traffic {
+  source: string;
+  at: string | null;
+  mode: TrafficMode;
+  newestReadingAt: string | null;
+  timeZone: string;
+  model?: string;
+  modelVersion?: string;
+  horizonMinutes?: number;
+  thresholds: Congestion["thresholds"];
+  sensors: SensorTraffic[];
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -93,6 +164,12 @@ export const api = {
   sensors: () => request<Sensor[]>("/api/sensors"),
   feeds: (hours = 24) => request<FeedStatus[]>(`/api/ingestion-runs/summary?hours=${hours}`),
   models: () => request<ModelSummary[]>("/api/models"),
+  congestion: (source: string, model: string) =>
+    request<Congestion>(`/api/congestion?source=${encodeURIComponent(source)}&model=${encodeURIComponent(model)}`),
+  traffic: (source: string, model: string, at?: string) =>
+    request<Traffic>(
+      `/api/traffic?source=${encodeURIComponent(source)}&model=${encodeURIComponent(model)}${at ? `&at=${encodeURIComponent(at)}` : ""}`,
+    ),
   comparison: (id: string, hours: number, horizon: number, model: string) =>
     request<Comparison>(
       `/api/sensors/${encodeURIComponent(id)}/comparison?hours=${hours}&horizon=${horizon}&model=${encodeURIComponent(model)}`,
