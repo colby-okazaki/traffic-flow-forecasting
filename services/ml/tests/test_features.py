@@ -39,13 +39,13 @@ class TestSeasonalBaselineEquivalence:
         for i in origins:
             t0 = obs[i].observed_at
             window = [o for o in obs[: i + 1] if o.observed_at > t0 - timedelta(days=WINDOW_DAYS)]
-            expected += [p.predicted_flow for p in SeasonalAverageForecaster().predict(window, horizons)]
+            expected += [p.predicted_value for p in SeasonalAverageForecaster().predict(window, horizons)]
         np.testing.assert_allclose(seasonal_baseline(features), expected, atol=0.051)  # the model rounds to 0.1
 
     def test_persistence_is_the_last_reading(self):
         series = Series.from_observations(noisy_series(days=2))
         features = build_features(series, np.array([10, 50]), [15, 60])
-        np.testing.assert_allclose(persistence(features), np.repeat(series.flows[[10, 50]], 2))
+        np.testing.assert_allclose(persistence(features), np.repeat(series.values[[10, 50]], 2))
 
 
 class TestNoLeakage:
@@ -54,8 +54,8 @@ class TestNoLeakage:
         full = Series.from_observations(obs)
         origin = len(obs) - 500
         # Same history up to the origin, completely different future.
-        future_changed = Series(full.times.copy(), full.flows.copy())
-        future_changed.flows[origin + 1 :] = 99_999.0
+        future_changed = Series(full.times.copy(), full.values.copy())
+        future_changed.values[origin + 1 :] = 99_999.0
         a = build_features(full, np.array([origin]), [15, 60, 1440])
         b = build_features(future_changed, np.array([origin]), [15, 60, 1440])
         np.testing.assert_array_equal(a.X, b.X)
@@ -66,17 +66,17 @@ class TestNoLeakage:
         full = Series.from_observations(obs)
         origin = len(obs) - 1
         cutoff = full.times[origin] - WINDOW_DAYS * DAY
-        recent = Series(full.times[full.times > cutoff], full.flows[full.times > cutoff])
+        recent = Series(full.times[full.times > cutoff], full.values[full.times > cutoff])
         a = build_features(full, np.array([origin]), [15, 60])
         b = build_features(recent, np.array([len(recent) - 1]), [15, 60])
         np.testing.assert_allclose(a.X, b.X, equal_nan=True)
 
 
 class TestFeatures:
-    def test_flow_features_are_scale_free(self):
+    def test_value_features_are_scale_free(self):
         obs = noisy_series(days=10)
         small = Series.from_observations(obs)
-        big = Series(small.times, small.flows * 10)
+        big = Series(small.times, small.values * 10)
         origins = origins_after(small, 8)[:50]
         a, b = build_features(small, origins, [15, 60]), build_features(big, origins, [15, 60])
         np.testing.assert_allclose(a.X, b.X, rtol=1e-9, equal_nan=True)

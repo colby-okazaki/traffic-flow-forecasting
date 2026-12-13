@@ -9,7 +9,7 @@ from .base import ForecastPoint, Observation
 
 
 class SeasonalAverageForecaster:
-    """Baseline: average historical flow for the same weekday and time-of-day slot.
+    """Baseline: average historical value for the same weekday and time-of-day slot.
 
     Falls back to the same time-of-day on any weekday, then to the last observed
     value. Every learned model has to beat this to justify its complexity.
@@ -34,8 +34,8 @@ class SeasonalAverageForecaster:
         by_slot: dict[int, list[float]] = defaultdict(list)
         for obs in history:
             slot = self._slot(obs.observed_at)
-            by_weekday_slot[(obs.observed_at.weekday(), slot)].append(obs.flow_vph)
-            by_slot[slot].append(obs.flow_vph)
+            by_weekday_slot[(obs.observed_at.weekday(), slot)].append(obs.value)
+            by_slot[slot].append(obs.value)
 
         last = history[-1]
         points: list[ForecastPoint] = []
@@ -43,6 +43,6 @@ class SeasonalAverageForecaster:
             target = last.observed_at + timedelta(minutes=h)
             slot = self._slot(target)
             values = by_weekday_slot.get((target.weekday(), slot)) or by_slot.get(slot)
-            predicted = fmean(values) if values else last.flow_vph
-            points.append(ForecastPoint(target_time=target, horizon_minutes=h, predicted_flow=round(predicted, 1)))
+            predicted = fmean(values) if values else last.value
+            points.append(ForecastPoint(target_time=target, horizon_minutes=h, predicted_value=round(predicted, 1)))
         return points

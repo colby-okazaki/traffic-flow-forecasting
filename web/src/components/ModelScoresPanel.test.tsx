@@ -64,6 +64,7 @@ describe("model scores", () => {
       longitude: 0,
       lanes: 3,
       source: "webtris",
+      postmile: null,
       latestReadingAt: "2026-06-29T23:45:00.000Z",
     };
     expect(trainedOnWindow(model, sensor, 24)?.toISOString()).toBe("2026-06-29T23:45:00.000Z");

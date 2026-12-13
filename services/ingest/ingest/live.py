@@ -1,11 +1,13 @@
-"""Live ingestion: poll the Minnesota DOT feed and store 5-minute readings as they complete.
+"""Live ingestion: store every 5-minute file Caltrans PeMS publishes for Los Angeles freeways.
 
-Run with:  python -m ingest.live [--poll 20s] [--dry-run]
+    python -m ingest.live                          # poll every minute
+    python -m ingest.live --raw-dir data/raw/pems  # also keep each file as downloaded
+    python -m ingest.live --load-dir data/raw/pems --once   # load saved files, then exit
+    python -m ingest.live --dry-run --once         # print what would be stored
 
-Each 30-second snapshot is added to an in-memory 5-minute bucket. When the feed moves
-past the end of a bucket, the bucket is rolled up into one reading per station,
-validated and written. Intervals with too few samples (for example right after a
-restart, or during a feed outage) are dropped rather than stored as misleading values.
+The feed keeps only the last ~35 minutes of files, and there is no public archive, so history
+exists only from when polling started. Each poll downloads every published file not yet stored,
+so an outage shorter than ~35 minutes loses nothing. Each file is one run in the ingestion audit log.
 """
 
 from __future__ import annotations
@@ -14,100 +16,17 @@ import argparse
 import os
 import sys
 import time
-from collections import defaultdict
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from statistics import fmean
+from pathlib import Path
 
 from .main import parse_duration
-from .records import ReadingRecord, SensorRecord
-from .sources.mndot import MnDotFeed, Snapshot, StationSample
+from .records import SensorRecord
+from .sources.pems import SOURCE, FeedError, PemsFeed, file_interval, parse_five_minute, to_estimates, to_readings
 from .validate import validate_readings
 
-BUCKET = timedelta(minutes=5)
 SENSOR_REFRESH = timedelta(hours=24)
-
-
-def bucket_start(t: datetime) -> datetime:
-    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
-    return epoch + ((t - epoch) // BUCKET) * BUCKET
-
-
-@dataclass
-class _Bucket:
-    snapshots: int = 0
-    samples: dict[str, list[StationSample]] = field(default_factory=lambda: defaultdict(list))
-
-
-class FiveMinuteAggregator:
-    """Rolls 30-second station samples up into 5-minute readings.
-
-    `min_coverage` is the share of a bucket's expected samples a station needs
-    for its reading to be kept.
-    """
-
-    def __init__(self, sensors: list[SensorRecord], period: timedelta = timedelta(seconds=30), min_coverage: float = 0.5):
-        self.lanes = {s.id.removeprefix("mndot-"): s.lanes for s in sensors}
-        self.expected = BUCKET // period
-        self.min_coverage = min_coverage
-        self._buckets: dict[datetime, _Bucket] = {}
-        self._seen: set[datetime] = set()
-        self.dropped_incomplete = 0
-
-    def add(self, snap: Snapshot) -> bool:
-        """Add a snapshot. Returns False if it was already seen (the file had not changed)."""
-        if snap.ends_at in self._seen:
-            return False
-        self._seen.add(snap.ends_at)
-        bucket = self._buckets.setdefault(bucket_start(snap.starts_at), _Bucket())
-        bucket.snapshots += 1
-        for station_id, sample in snap.samples.items():
-            if station_id in self.lanes and sample.flow_per_lane_vph is not None:
-                bucket.samples[station_id].append(sample)
-        return True
-
-    def pop_completed(self, now: datetime) -> list[ReadingRecord]:
-        """Return readings for every bucket that ended at or before `now`."""
-        out: list[ReadingRecord] = []
-        for start in sorted(b for b in self._buckets if b + BUCKET <= now):
-            bucket = self._buckets.pop(start)
-            for station_id, samples in bucket.samples.items():
-                if len(samples) < self.min_coverage * self.expected:
-                    self.dropped_incomplete += 1
-                    continue
-                out.append(self._roll_up(station_id, start, samples))
-        self._seen = {t for t in self._seen if t > now - 2 * BUCKET}
-        return out
-
-    def _roll_up(self, station_id: str, start: datetime, samples: list[StationSample]) -> ReadingRecord:
-        flows = [s.flow_per_lane_vph for s in samples if s.flow_per_lane_vph is not None]
-        lanes = self.lanes.get(station_id) or 1
-        # Station flow is published per lane; store the total across lanes like other sources.
-        flow_total = fmean(flows) * lanes
-        speeds = [(s.speed_mph, s.flow_per_lane_vph or 0) for s in samples if s.speed_mph is not None]
-        weight = sum(w for _, w in speeds)
-        if not speeds:
-            speed = None
-        elif weight > 0:
-            speed = sum(v * w for v, w in speeds) / weight  # flow-weighted, so empty lanes don't skew it
-        else:
-            speed = fmean(v for v, _ in speeds)
-        occs = [s.occupancy_pct for s in samples if s.occupancy_pct is not None]
-        return ReadingRecord(
-            sensor_id=f"mndot-{station_id}",
-            observed_at=start,
-            flow_vph=round(flow_total, 1),
-            speed_mph=round(speed, 1) if speed is not None else None,
-            occupancy=round(fmean(occs) / 100, 4) if occs else None,
-        )
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Poll the Minnesota DOT live feed into the forecasting database")
-    p.add_argument("--poll", type=parse_duration_seconds, default=timedelta(seconds=20), help="poll interval, e.g. 20s")
-    p.add_argument("--dry-run", action="store_true", help="print readings instead of writing them")
-    p.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
-    return p.parse_args(argv)
+# How often old estimates are dropped and estimated free-flow speeds recomputed.
+ESTIMATE_REFRESH = timedelta(hours=1)
 
 
 def parse_duration_seconds(text: str) -> timedelta:
@@ -116,68 +35,135 @@ def parse_duration_seconds(text: str) -> timedelta:
     return parse_duration(text)
 
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Store Caltrans PeMS District 7 (Los Angeles) readings as they are published")
+    p.add_argument("--poll", type=parse_duration_seconds, default=timedelta(seconds=60), help="poll interval, e.g. 60s")
+    p.add_argument("--raw-dir", type=Path, default=os.environ.get("RAW_DIR"), help="keep a copy of every downloaded file here")
+    p.add_argument("--load-dir", type=Path, help="load saved 5minagg_*.txt files from this directory before polling")
+    p.add_argument("--once", action="store_true", help="exit after loading saved files and one poll")
+    p.add_argument("--dry-run", action="store_true", help="print readings instead of writing them")
+    p.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
+    return p.parse_args(argv)
+
+
 class LiveIngester:
-    def __init__(self, feed: MnDotFeed, conn=None) -> None:
+    def __init__(self, feed: PemsFeed, conn=None, raw_dir: Path | None = None, estimate_hours: int = 28 * 24) -> None:
         self.feed = feed
         self.conn = conn
+        self.raw_dir = raw_dir
         self.sensors: list[SensorRecord] = []
         self.sensors_loaded_at: datetime | None = None
-        self.aggregator: FiveMinuteAggregator | None = None
+        self.stored: set[str] = set()  # file names already handled this session
+        self.stored_through: datetime | None = None  # newest interval already in the database
+        self.estimates_refreshed_at: datetime | None = None
+        # How long Caltrans' estimates are kept; a small free database keeps only the last day.
+        self.estimate_hours = estimate_hours
 
     def refresh_sensors(self, now: datetime) -> None:
         self.sensors = self.feed.sensors()
         self.sensors_loaded_at = now
-        if self.aggregator is None:
-            self.aggregator = FiveMinuteAggregator(self.sensors)
-        else:
-            self.aggregator.lanes = {s.id.removeprefix("mndot-"): s.lanes for s in self.sensors}
-        print(f"[mndot] tracking {len(self.sensors)} stations", flush=True)
+        print(f"[{SOURCE}] tracking {len(self.sensors)} stations", flush=True)
         if self.conn is not None:
             from . import db
 
             db.upsert_sensors(self.conn, self.sensors)
             self.conn.commit()
+            self.stored_through = db.latest_reading_time(self.conn, SOURCE)
 
-    def poll_once(self, now: datetime) -> list[ReadingRecord]:
+    def _ensure_sensors(self, now: datetime) -> None:
         if self.sensors_loaded_at is None or now - self.sensors_loaded_at >= SENSOR_REFRESH:
             self.refresh_sensors(now)
-        assert self.aggregator is not None
-        snap = self.feed.snapshot()
-        self.aggregator.add(snap)
-        completed = self.aggregator.pop_completed(snap.ends_at)
-        # Record a run even when every station was dropped, so an outage shows up in the audit log.
-        if completed or self.aggregator.dropped_incomplete:
-            self.store(completed)
-        return completed
 
-    def store(self, readings: list[ReadingRecord]) -> None:
-        report = validate_readings(
-            readings, known_sensors={s.id for s in self.sensors}, lanes={s.id: s.lanes for s in self.sensors}
-        )
-        reasons = dict(report.rejected)
-        if self.aggregator and self.aggregator.dropped_incomplete:
-            reasons["incomplete_interval"] = self.aggregator.dropped_incomplete
-            self.aggregator.dropped_incomplete = 0
-        rejected = sum(reasons.values())
-        label = f"{readings[0].observed_at:%H:%M}Z" if readings else "interval"
+    def pending(self, names: list[str], newer_only: bool = True) -> list[str]:
+        """Files not handled yet (and, by default, newer than what the database already holds)."""
+        out = []
+        for name in names:
+            start = file_interval(name)
+            if name in self.stored or start is None:
+                continue
+            if newer_only and self.stored_through is not None and start <= self.stored_through:
+                continue
+            out.append(name)
+        return out
+
+    def poll_once(self, now: datetime) -> int:
+        """Download and store every new published file. Returns how many files were stored."""
+        self._ensure_sensors(now)
+        new = self.pending(self.feed.list_files())
+        for name in new:
+            text = self.feed.fetch_text(name)
+            self.save_raw(name, text)
+            self.store(name, text)
+        if new:
+            self.refresh_estimates(now)
+        # Only names still published can come up again; the feed keeps ~35 minutes of them.
+        self.stored = {n for n in self.stored if (file_interval(n) or now) > now - timedelta(hours=2)}
+        return len(new)
+
+    def refresh_estimates(self, now: datetime, force: bool = False) -> None:
         if self.conn is None:
-            for r in report.valid:
-                print(f"  {r.sensor_id:12} {r.observed_at:%H:%M}Z flow={r.flow_vph:>7} speed={r.speed_mph} occ={r.occupancy}")
-            print(f"[mndot] {label}: {len(report.valid)} readings, {rejected} rejected {reasons or ''}", flush=True)
+            return
+        if not force and self.estimates_refreshed_at is not None and now - self.estimates_refreshed_at < ESTIMATE_REFRESH:
+            return
+        from . import db
+
+        db.refresh_estimates(self.conn, SOURCE, keep_hours=self.estimate_hours)
+        self.conn.commit()
+        self.estimates_refreshed_at = now
+
+    def save_raw(self, name: str, text: str) -> None:
+        """Keep the file as downloaded. A copy that cannot be written is reported, but the readings are still stored."""
+        if self.raw_dir is None:
+            return
+        try:
+            self.raw_dir.mkdir(parents=True, exist_ok=True)
+            (self.raw_dir / name).write_text(text)
+        except OSError as exc:
+            print(f"[{SOURCE}] could not keep a copy of {name}: {exc}", file=sys.stderr, flush=True)
+
+    def load_dir(self, directory: Path, now: datetime) -> int:
+        """Store saved files (for example from --raw-dir). Rows already stored are left as they are."""
+        self._ensure_sensors(now)
+        names = self.pending(sorted(p.name for p in directory.glob("5minagg_*.txt")), newer_only=False)
+        for name in names:
+            try:
+                self.store(name, (directory / name).read_text())
+            except FeedError as exc:
+                print(f"[{SOURCE}] skipping {name}: {exc}", file=sys.stderr, flush=True)
+        if names:
+            self.refresh_estimates(now, force=True)
+        return len(names)
+
+    def store(self, name: str, text: str) -> None:
+        tracked = {s.id for s in self.sensors}
+        file = parse_five_minute(text)
+        readings, skipped = to_readings(file, tracked)
+        estimates = to_estimates(file, tracked)
+        report = validate_readings(readings, known_sensors=tracked, lanes={s.id: s.lanes for s in self.sensors})
+        reasons = dict(skipped + report.rejected)
+        rejected = sum(reasons.values())
+        label = name.removeprefix("5minagg_").removesuffix(".txt")
+        if self.conn is None:
+            for r in report.valid[:10]:
+                print(f"  {r.sensor_id:13} {r.observed_at:%H:%M}Z flow={r.flow_vph:>6.0f} speed={r.speed_mph} occ={r.occupancy}")
+            print(f"[{SOURCE}] {label}: {len(report.valid)} readings, {rejected} skipped {reasons or ''}, {len(estimates)} estimates", flush=True)
+            self.stored.add(name)
             return
 
         from . import db
 
-        run_id = db.start_run(self.conn, "mndot")
+        run_id = db.start_run(self.conn, SOURCE)
         try:
             inserted = db.insert_readings(self.conn, report.valid) if report.valid else 0
+            estimated = db.insert_estimates(self.conn, estimates) if estimates else 0
             self.conn.commit()
         except Exception as exc:
             self.conn.rollback()
             db.finish_run(self.conn, run_id, status="failed", reasons=reasons, error=str(exc))
             raise
         db.finish_run(self.conn, run_id, status="succeeded", inserted=inserted, reasons=reasons)
-        print(f"[mndot] {label}: inserted {inserted}, rejected {rejected} {reasons or ''}", flush=True)
+        self.stored.add(name)
+        print(f"[{SOURCE}] {label}: inserted {inserted}, skipped {rejected} {reasons or ''}, estimates {estimated}", flush=True)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -190,13 +176,16 @@ def run(args: argparse.Namespace) -> int:
 
         conn = psycopg.connect(args.database_url)
 
-    ingester = LiveIngester(MnDotFeed(), conn)
-    print(f"[mndot] polling every {args.poll.total_seconds():.0f}s", flush=True)
+    ingester = LiveIngester(PemsFeed(), conn, args.raw_dir, int(os.environ.get("RETAIN_ESTIMATES_HOURS") or 28 * 24))
+    if args.load_dir:
+        loaded = ingester.load_dir(args.load_dir, datetime.now(timezone.utc))
+        print(f"[{SOURCE}] loaded {loaded} saved files from {args.load_dir}", flush=True)
+    print(f"[{SOURCE}] polling every {args.poll.total_seconds():.0f}s", flush=True)
     while True:
         try:
             ingester.poll_once(datetime.now(timezone.utc))
         except Exception as exc:  # noqa: BLE001 - keep polling through feed or database hiccups
-            print(f"[mndot] poll failed: {exc}", file=sys.stderr, flush=True)
+            print(f"[{SOURCE}] poll failed: {exc}", file=sys.stderr, flush=True)
             if conn is not None:
                 if conn.closed:
                     import psycopg
@@ -204,6 +193,8 @@ def run(args: argparse.Namespace) -> int:
                     conn = ingester.conn = psycopg.connect(args.database_url)
                 else:
                     conn.rollback()  # clear any aborted transaction before the next poll
+        if args.once:
+            return 0
         time.sleep(args.poll.total_seconds())
 
 

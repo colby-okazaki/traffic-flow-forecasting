@@ -1,13 +1,13 @@
 import { createApp } from "./app.js";
-import { RedisCache } from "./cache.js";
+import { cacheFor } from "./cache.js";
 import { loadConfig } from "./config.js";
 import { PgRepository } from "./db.js";
-import { HttpMlClient } from "./mlClient.js";
+import { mlClientFor } from "./mlClient.js";
 
 const config = loadConfig();
 const repo = PgRepository.fromUrl(config.DATABASE_URL);
-const cache = new RedisCache(config.REDIS_URL);
-const ml = new HttpMlClient(config.ML_SERVICE_URL);
+const cache = cacheFor(config.REDIS_URL);
+const ml = mlClientFor(config.ML_SERVICE_URL);
 
 const app = createApp({
   repo,

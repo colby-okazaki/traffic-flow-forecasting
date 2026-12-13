@@ -9,7 +9,7 @@ export class MlServiceError extends Error {
 interface WirePoint {
   target_time: string;
   horizon_minutes: number;
-  predicted_flow: number;
+  predicted_value: number;
 }
 
 /** HTTP client for the FastAPI prediction service. Translates between camelCase and snake_case. */
@@ -37,8 +37,9 @@ export class HttpMlClient implements MlClient {
     return {
       sensor_id: req.sensorId,
       model: req.model,
+      target: req.target,
       horizons_minutes: req.horizonsMinutes,
-      history: req.history.map((h) => ({ observed_at: h.observedAt, flow_vph: h.flowVph })),
+      history: req.history.map((h) => ({ observed_at: h.observedAt, flow_vph: h.flowVph, speed_mph: h.speedMph })),
     };
   }
 
@@ -58,8 +59,32 @@ export class HttpMlClient implements MlClient {
       points: json.points.map((p) => ({
         targetTime: p.target_time,
         horizonMinutes: p.horizon_minutes,
-        predictedFlow: p.predicted_flow,
+        predictedValue: p.predicted_value,
       })),
     };
   }
+}
+
+/** The API runs without the model service, so forecasts cannot be made on request. */
+export class MlNotDeployedError extends MlServiceError {
+  constructor() {
+    super("Forecasts are made on a schedule here; new ones cannot be requested", 503);
+  }
+}
+
+/** For an API deployed without the model service: stored forecasts are served, new ones cannot be made on request. */
+export class NoMlClient implements MlClient {
+  async health(): Promise<void> {}
+
+  forecast(): Promise<ForecastResult> {
+    return Promise.reject(new MlNotDeployedError());
+  }
+
+  backfill(): Promise<ForecastResult> {
+    return this.forecast();
+  }
+}
+
+export function mlClientFor(url: string | undefined): MlClient {
+  return url ? new HttpMlClient(url) : new NoMlClient();
 }

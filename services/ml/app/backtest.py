@@ -62,14 +62,14 @@ def rolling_backtest(
     if min_history < 1:
         raise ValueError("min_history must be >= 1")
 
-    actual_at = {obs.observed_at: obs.flow_vph for obs in series}
+    actual_at = {obs.observed_at: obs.value for obs in series}
     errors: list[float] = []
     for cutoff in range(min_history, len(series), step):
         history = series[:cutoff]
         [point] = model.predict(history, [horizon_minutes])
         target = history[-1].observed_at + timedelta(minutes=horizon_minutes)
         if target in actual_at:
-            errors.append(point.predicted_flow - actual_at[target])
+            errors.append(point.predicted_value - actual_at[target])
 
     if not errors:
         raise ValueError("no forecast targets overlapped the series; check horizon and interval")
