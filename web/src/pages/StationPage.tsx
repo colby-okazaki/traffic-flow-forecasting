@@ -6,7 +6,7 @@ import { StretchList } from "../components/StretchList";
 import { LEVEL_COLORS, speedRatio } from "../congestion";
 import { timeAgo } from "../format";
 import { modelLabel, trainedOnWindow } from "../models";
-import { alongRoad, forecastTiles, type ForecastTile } from "../outlook";
+import { alongRoad, forecastTiles, speedOrigin, stoppedSince, type ForecastTile } from "../outlook";
 import { href } from "../router";
 import { clockLabel, dayLabel } from "../timeline";
 
@@ -122,6 +122,7 @@ export function StationPage({ id, sensors, traffic, models, timeZone, live, now,
   const trafficById = new Map((traffic?.sensors ?? []).map((t) => [t.sensorId, t]));
   const direction = sensor.direction ? DIRECTIONS[sensor.direction] : "";
   const share = row ? speedRatio(row) : null;
+  const stopped = stoppedSince(sensor.latestReadingAt, traffic?.newestReadingAt ?? null, traffic?.thresholds.staleAfterMinutes ?? 30, timeZone);
 
   async function run(label: string, action: () => Promise<unknown>) {
     setBusy(label);
@@ -170,9 +171,8 @@ export function StationPage({ id, sensors, traffic, models, timeZone, live, now,
                 )}
               </div>
               <span className="muted">
-                {row.stale ? "Not measuring right now · last " : "Measured "}
-                {clockLabel(new Date(row.time), timeZone)}
-                {live ? ` (${timeAgo(row.time, now)})` : ""}
+                {speedOrigin(row, timeZone)}
+                {live && !row.inferred && !row.estimated ? ` (${timeAgo(row.time, now)})` : ""}
                 {row.flowVph !== null ? ` · ${row.flowVph.toLocaleString()} vehicles/h` : ""}
               </span>
             </>
@@ -183,6 +183,13 @@ export function StationPage({ id, sensors, traffic, models, timeZone, live, now,
       </section>
 
       {error && <div className="error">{error}</div>}
+
+      {stopped && (
+        <p className="note-warn" role="note">
+          This detector is not measuring right now. Its last reading was {stopped}, so the forecast and chart below start from then:
+          “Now” on them means that reading.
+        </p>
+      )}
 
       <section className="card" aria-labelledby="strip-heading">
         <div className="card-head">

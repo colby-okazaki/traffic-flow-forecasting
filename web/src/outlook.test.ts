@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Sensor, SensorTraffic } from "./api";
-import { alongRoad, forecastTiles, levelOf, summarize } from "./outlook";
+import { alongRoad, forecastTiles, levelOf, speedOrigin, stoppedSince, summarize } from "./outlook";
 import { parseRoute, href } from "./router";
 
 const T = { slowBelow: 0.85, congestedBelow: 0.5 };
@@ -102,5 +102,25 @@ describe("routes", () => {
     }
     expect(parseRoute("")).toEqual({ page: "map" });
     expect(parseRoute("#/nope")).toEqual({ page: "map" });
+  });
+});
+
+describe("where a detector's speed comes from", () => {
+  const TZ = "America/Los_Angeles";
+  const row: SensorTraffic = { sensorId: "a", speedMph: 60, flowVph: null, freeFlowMph: 65, level: "free", time: at(0) };
+
+  it("says measured only for the detector's own speed", () => {
+    expect(speedOrigin(row, TZ)).toBe("Measured 1:35 PM");
+    expect(speedOrigin({ ...row, inferred: true }, TZ)).toBe("From the nearest measuring detectors at 1:35 PM, not measured here");
+    expect(speedOrigin({ ...row, estimated: true }, TZ)).toBe("Caltrans estimate for 1:35 PM, not measured here");
+    expect(speedOrigin({ ...row, stale: true }, TZ)).toBe("Not measuring right now · last 1:35 PM");
+  });
+
+  it("says when a detector that stopped last measured", () => {
+    expect(stoppedSince(at(0), at(0), 30, TZ)).toBeNull();
+    expect(stoppedSince(at(-30), at(0), 30, TZ)).toBeNull();
+    expect(stoppedSince(at(-35), at(0), 30, TZ)).toBe("Today, 1:00 PM");
+    expect(stoppedSince(at(-4 * 1440), at(0), 30, TZ)).toBe("Thu, Dec 3, 1:35 PM");
+    expect(stoppedSince(null, at(0), 30, TZ)).toBeNull();
   });
 });
