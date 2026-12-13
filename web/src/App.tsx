@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, type Comparison, type FeedStatus, type Sensor } from "./api";
+import { api, type Comparison, type FeedStatus, type ModelSummary, type Sensor } from "./api";
 import { FeedStatusPanel } from "./components/FeedStatusPanel";
 import { ForecastChart } from "./components/ForecastChart";
+import { ModelScoresPanel } from "./components/ModelScoresPanel";
 import { SensorMap } from "./components/SensorMap";
 import { timeAgo } from "./format";
+import { modelLabel, sortModels, trainedOnWindow } from "./models";
 import { REGION_ORDER, REGIONS, regionFor } from "./regions";
 
 const HORIZONS = [15, 30, 60];
@@ -23,6 +25,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [feeds, setFeeds] = useState<FeedStatus[] | null>(null);
+  const [models, setModels] = useState<ModelSummary[]>([]);
+  const [model, setModel] = useState("baseline");
 
   const loadSensors = useCallback(async () => {
     try {
@@ -50,6 +54,18 @@ export default function App() {
     }
   }, []);
 
+  // Show the learned model by default once one has been trained.
+  useEffect(() => {
+    api
+      .models()
+      .then((list) => {
+        const sorted = sortModels(list);
+        setModels(sorted);
+        if (sorted.some((m) => m.name === "xgboost")) setModel("xgboost");
+      })
+      .catch(() => setModels([]));
+  }, []);
+
   useEffect(() => {
     void loadSensors();
     void loadFeeds();
@@ -72,11 +88,11 @@ export default function App() {
     if (!selectedId) return;
     try {
       setError(null);
-      setComparison(await api.comparison(selectedId, hours, horizon));
+      setComparison(await api.comparison(selectedId, hours, horizon, model));
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [selectedId, hours, horizon]);
+  }, [selectedId, hours, horizon, model]);
 
   useEffect(() => {
     void load();
@@ -117,6 +133,12 @@ export default function App() {
     timeZoneName: "short",
   });
   const m = comparison?.metrics;
+  const scored = models.find((x) => x.metrics.horizons);
+  const trainedThrough = trainedOnWindow(
+    models.find((x) => x.name === model),
+    selected,
+    hours,
+  );
 
   return (
     <div className="layout">
@@ -170,6 +192,18 @@ export default function App() {
             )}
           </div>
           <div className="controls">
+            {models.length > 1 && (
+              <label>
+                Model
+                <select value={model} onChange={(e) => setModel(e.target.value)}>
+                  {models.map((x) => (
+                    <option key={x.name} value={x.name}>
+                      {modelLabel(x.name)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label>
               Window
               <select value={hours} onChange={(e) => setHours(Number(e.target.value))}>
@@ -191,14 +225,14 @@ export default function App() {
             </label>
             <button
               className="secondary"
-              onClick={() => runAction("backtest", (id) => api.backfill(id, hours, HORIZONS))}
+              onClick={() => runAction("backtest", (id) => api.backfill(id, hours, HORIZONS, model))}
               disabled={!selectedId || busy !== null}
               title="Replay the model over this window as if it were live, then score it against what actually happened"
             >
               {busy === "backtest" ? "Backtesting…" : "Backtest window"}
             </button>
             <button
-              onClick={() => runAction("forecast", (id) => api.forecast(id, HORIZONS))}
+              onClick={() => runAction("forecast", (id) => api.forecast(id, HORIZONS, model))}
               disabled={!selectedId || busy !== null}
             >
               {busy === "forecast" ? "Forecasting…" : "Forecast next hour"}
@@ -214,6 +248,12 @@ export default function App() {
         </div>
 
         <ForecastChart points={comparison?.points ?? []} timeZone={timeZone} />
+        {trainedThrough && (
+          <p className="note-warn" role="note">
+            This {modelLabel(model)} version was trained on data up to {dateTimeFmt.format(trainedThrough)}, which includes
+            this window, so these scores are in-sample. The model accuracy table below shows how it does on data it never saw.
+          </p>
+        )}
         {region.live && (
           <p className="muted attribution">
             Forecasts are made automatically every time a new 5-minute reading arrives, and are scored once the real traffic
@@ -222,6 +262,8 @@ export default function App() {
         )}
         {region.attribution && <p className="muted attribution">{region.attribution}</p>}
       </section>
+
+      {scored && <ModelScoresPanel model={scored} />}
 
       {feeds && <FeedStatusPanel feeds={feeds} hours={FEED_WINDOW_HOURS} now={now} />}
     </div>

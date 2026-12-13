@@ -20,7 +20,13 @@ def backfill_predictions(
     For each cutoff, only observations strictly before it are visible, so the
     resulting predictions can be scored against actuals without leakage.
     When two cutoffs yield the same (target, horizon), the later one wins.
+    Models with a batch `predict_at_cutoffs` method (the learned ones) use it instead of
+    being called once per cutoff.
     """
+    batch = getattr(model, "predict_at_cutoffs", None)
+    if batch is not None:
+        return sorted(batch(series, horizons_minutes, cutoffs), key=lambda p: (p.target_time, p.horizon_minutes))
+
     times = [obs.observed_at for obs in series]
     by_key: dict[tuple[datetime, int], ForecastPoint] = {}
     for cutoff in sorted(cutoffs):

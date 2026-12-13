@@ -1,6 +1,7 @@
 import pg from "pg";
 import type {
   IngestionRun,
+  ModelSummary,
   ModelVersion,
   NewPrediction,
   Prediction,
@@ -70,20 +71,28 @@ export class PgRepository implements Repository {
     return rows.map((r) => ({ ...r, observedAt: new Date(r.observedAt).toISOString() }));
   }
 
-  async getPredictions(sensorId: string, from: Date, to: Date, horizonMinutes?: number): Promise<Prediction[]> {
+  async getPredictions(
+    sensorId: string,
+    from: Date,
+    to: Date,
+    model: string,
+    horizonMinutes?: number,
+  ): Promise<Prediction[]> {
     const { rows } = await this.pool.query(
-      `SELECT DISTINCT ON (target_time, horizon_minutes)
-              sensor_id        AS "sensorId",
-              model_version_id AS "modelVersionId",
-              made_at          AS "madeAt",
-              target_time      AS "targetTime",
-              horizon_minutes  AS "horizonMinutes",
-              predicted_flow   AS "predictedFlow"
-         FROM predictions
-        WHERE sensor_id = $1 AND target_time >= $2 AND target_time < $3
-          AND ($4::int IS NULL OR horizon_minutes = $4)
-        ORDER BY target_time, horizon_minutes, made_at DESC`,
-      [sensorId, from, to, horizonMinutes ?? null],
+      `SELECT DISTINCT ON (p.target_time, p.horizon_minutes)
+              p.sensor_id        AS "sensorId",
+              p.model_version_id AS "modelVersionId",
+              p.made_at          AS "madeAt",
+              p.target_time      AS "targetTime",
+              p.horizon_minutes  AS "horizonMinutes",
+              p.predicted_flow   AS "predictedFlow"
+         FROM predictions p
+         JOIN model_versions mv ON mv.id = p.model_version_id
+        WHERE p.sensor_id = $1 AND p.target_time >= $2 AND p.target_time < $3
+          AND mv.name = $4
+          AND ($5::int IS NULL OR p.horizon_minutes = $5)
+        ORDER BY p.target_time, p.horizon_minutes, p.made_at DESC`,
+      [sensorId, from, to, model, horizonMinutes ?? null],
     );
     return rows.map((r) => ({
       ...r,
@@ -98,6 +107,14 @@ export class PgRepository implements Repository {
       [name],
     );
     return rows[0] ?? null;
+  }
+
+  async listActiveModels(): Promise<ModelSummary[]> {
+    const { rows } = await this.pool.query(
+      `SELECT name, version, algorithm, trained_at AS "trainedAt", metrics
+         FROM model_versions WHERE is_active ORDER BY name`,
+    );
+    return rows.map((r) => ({ ...r, trainedAt: new Date(r.trainedAt).toISOString() }));
   }
 
   async savePredictions(rows: NewPrediction[]): Promise<number> {

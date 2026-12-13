@@ -7,6 +7,7 @@ from app.backtest import backfill_predictions, rolling_backtest
 from app.main import create_app
 from app.models.base import Observation
 from app.models.baseline import SeasonalAverageForecaster
+from app.models.persistence import PersistenceForecaster
 
 MONDAY = datetime(2026, 11, 2, tzinfo=timezone.utc)
 
@@ -44,6 +45,18 @@ class TestBaseline:
         result = rolling_backtest(SeasonalAverageForecaster(), series, horizon_minutes=15, min_history=96 * 7, step=4)
         assert result.n > 0
         assert result.mae == 0
+
+
+class TestPersistence:
+    def test_repeats_the_last_reading_at_every_horizon(self):
+        history = weekly_series(weeks=1)
+        points = PersistenceForecaster().predict(history, [15, 60])
+        assert [p.predicted_flow for p in points] == [history[-1].flow_vph] * 2
+        assert [p.target_time for p in points] == [history[-1].observed_at + timedelta(minutes=m) for m in (15, 60)]
+
+    def test_rejects_empty_history(self):
+        with pytest.raises(ValueError):
+            PersistenceForecaster().predict([], [15])
 
 
 class LastValueModel:

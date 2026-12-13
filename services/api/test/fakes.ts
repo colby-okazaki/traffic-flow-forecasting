@@ -16,7 +16,9 @@ export class FakeRepository implements Repository {
   sensors: Sensor[] = [];
   readings: Reading[] = [];
   predictions: Prediction[] = [];
-  models: (ModelVersion & { active: boolean })[] = [{ id: 1, name: "baseline", version: "v1", active: true }];
+  models: (ModelVersion & { active: boolean; metrics?: Record<string, unknown> })[] = [
+    { id: 1, name: "baseline", version: "v1", active: true },
+  ];
 
   async ping() {}
 
@@ -41,10 +43,12 @@ export class FakeRepository implements Repository {
       .slice(-limit);
   }
 
-  async getPredictions(sensorId: string, from: Date, to: Date, horizon?: number) {
+  async getPredictions(sensorId: string, from: Date, to: Date, model: string, horizon?: number) {
+    const versions = new Set(this.models.filter((m) => m.name === model).map((m) => m.id));
     return this.predictions.filter(
       (p) =>
         p.sensorId === sensorId &&
+        versions.has(p.modelVersionId) &&
         new Date(p.targetTime) >= from &&
         new Date(p.targetTime) < to &&
         (horizon === undefined || p.horizonMinutes === horizon),
@@ -54,6 +58,12 @@ export class FakeRepository implements Repository {
   async getActiveModelVersion(name: string) {
     const m = this.models.find((m) => m.name === name && m.active);
     return m ? { id: m.id, name: m.name, version: m.version } : null;
+  }
+
+  async listActiveModels() {
+    return this.models
+      .filter((m) => m.active)
+      .map((m) => ({ name: m.name, version: m.version, algorithm: m.name, trainedAt: "2026-12-01T00:00:00.000Z", metrics: m.metrics ?? {} }));
   }
 
   async savePredictions(rows: NewPrediction[]) {

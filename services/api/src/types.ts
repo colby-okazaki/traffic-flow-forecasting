@@ -34,6 +34,16 @@ export interface ModelVersion {
   version: string;
 }
 
+/** The active version of a model, as listed by GET /api/models. */
+export interface ModelSummary {
+  name: string;
+  version: string;
+  algorithm: string;
+  trainedAt: string;
+  /** Walk-forward evaluation recorded when the model was trained; empty for the hand-written baselines. */
+  metrics: Record<string, unknown>;
+}
+
 export type NewPrediction = Omit<Prediction, "madeAt">;
 
 /** One ingestion job or live-feed flush, from the `ingestion_runs` audit table. */
@@ -68,8 +78,10 @@ export interface Repository {
   listSensors(): Promise<Sensor[]>;
   getSensor(id: string): Promise<Sensor | null>;
   getReadings(sensorId: string, from: Date, to: Date, limit: number): Promise<Reading[]>;
-  getPredictions(sensorId: string, from: Date, to: Date, horizonMinutes?: number): Promise<Prediction[]>;
+  /** Newest prediction per (target, horizon) made by any version of `model`. */
+  getPredictions(sensorId: string, from: Date, to: Date, model: string, horizonMinutes?: number): Promise<Prediction[]>;
   getActiveModelVersion(name: string): Promise<ModelVersion | null>;
+  listActiveModels(): Promise<ModelSummary[]>;
   savePredictions(rows: NewPrediction[]): Promise<number>;
   /** Newest runs first, optionally for one source. */
   listIngestionRuns(opts: { source?: string; limit: number }): Promise<IngestionRun[]>;

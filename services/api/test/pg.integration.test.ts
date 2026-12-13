@@ -61,10 +61,34 @@ describe.skipIf(!url)("PgRepository (integration)", () => {
     expect(await repo.savePredictions([{ ...row, predictedFlow: 900 }])).toBe(1);
     expect(await repo.savePredictions([{ ...row, predictedFlow: 950 }])).toBe(1); // same key -> update
 
-    const preds = await repo.getPredictions("w-1", at(0), at(200), 15);
+    const preds = await repo.getPredictions("w-1", at(0), at(200), "baseline", 15);
     expect(preds).toHaveLength(1);
     expect(preds[0].predictedFlow).toBe(950);
-    expect(await repo.getPredictions("w-1", at(0), at(200), 30)).toEqual([]);
+    expect(await repo.getPredictions("w-1", at(0), at(200), "baseline", 30)).toEqual([]);
+  });
+
+  it("keeps predictions from different models apart", async () => {
+    const baseline = await repo.getActiveModelVersion("baseline");
+    const persistence = await repo.getActiveModelVersion("persistence");
+    const row = { sensorId: "w-1", targetTime: at(120).toISOString(), horizonMinutes: 15 };
+    await repo.savePredictions([
+      { ...row, modelVersionId: baseline!.id, predictedFlow: 900 },
+      { ...row, modelVersionId: persistence!.id, predictedFlow: 1007 },
+    ]);
+    expect((await repo.getPredictions("w-1", at(0), at(200), "baseline")).map((p) => p.predictedFlow)).toEqual([900]);
+    expect((await repo.getPredictions("w-1", at(0), at(200), "persistence")).map((p) => p.predictedFlow)).toEqual([1007]);
+    expect(await repo.getPredictions("w-1", at(0), at(200), "xgboost")).toEqual([]);
+  });
+
+  it("lists only the active version of each model", async () => {
+    await pool.query(
+      `INSERT INTO model_versions (name, version, algorithm, metrics, is_active)
+       VALUES ('xgboost', 'old', 'xgboost', '{}', false), ('xgboost', 'new', 'xgboost', '{"evaluation": "walk-forward"}', true)`,
+    );
+    const models = await repo.listActiveModels();
+    expect(models.map((m) => `${m.name}@${m.version}`)).toEqual(["baseline@v1", "persistence@v1", "xgboost@new"]);
+    expect(models[2].metrics).toEqual({ evaluation: "walk-forward" });
+    expect(models[2].trainedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 
   it("handles large prediction batches in one round trip", async () => {

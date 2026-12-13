@@ -5,7 +5,7 @@ import { FakeMlClient, FakeRepository, sampleSensor } from "./fakes.js";
 
 const NOW = new Date("2026-11-29T15:00:00Z");
 const minutesBefore = (m: number) => new Date(NOW.getTime() - m * 60_000).toISOString();
-const options = { sources: ["mndot"], model: "baseline", horizonsMinutes: [15, 30], maxStaleMinutes: 30 };
+const options = { sources: ["mndot"], models: ["baseline"], horizonsMinutes: [15, 30], maxStaleMinutes: 30 };
 
 describe("live forecast cycle", () => {
   let repo: FakeRepository;
@@ -34,7 +34,7 @@ describe("live forecast cycle", () => {
     await cache.set("predictions:live-fresh:x", "stale", 60);
     const r = await runForecastCycle({ repo, cache, ml }, options, new Map(), NOW);
 
-    expect(r.forecasted).toEqual(["live-fresh"]);
+    expect(r.forecasted).toEqual([{ model: "baseline", sensorId: "live-fresh" }]);
     expect(r.skippedStale).toBe(1);
     expect(ml.calls).toHaveLength(1);
     expect(ml.calls[0].history.map((h) => h.flowVph)).toEqual([900, 1000]);
@@ -54,7 +54,7 @@ describe("live forecast cycle", () => {
 
     repo.readings.push({ sensorId: "live-fresh", observedAt: minutesBefore(0), flowVph: 1100, speedMph: 60, occupancy: null });
     const third = await runForecastCycle({ repo, cache, ml }, options, state, NOW);
-    expect(third.forecasted).toEqual(["live-fresh"]);
+    expect(third.forecasted).toEqual([{ model: "baseline", sensorId: "live-fresh" }]);
     expect(ml.calls).toHaveLength(2);
   });
 
@@ -67,14 +67,30 @@ describe("live forecast cycle", () => {
     };
     const state = new Map<string, string>();
     const r = await runForecastCycle({ repo, cache, ml }, options, state, NOW);
-    expect(r.failed).toEqual([{ sensorId: "live-fresh", error: "model service timeout" }]);
-    expect(r.forecasted).toEqual(["live-empty"]);
-    expect(state.has("live-fresh")).toBe(false); // retried next cycle
+    expect(r.failed).toEqual([{ model: "baseline", sensorId: "live-fresh", error: "model service timeout" }]);
+    expect(r.forecasted).toEqual([{ model: "baseline", sensorId: "live-empty" }]);
+    expect(state.has("baseline|live-fresh")).toBe(false); // retried next cycle
   });
 
-  it("errors clearly when the model has no active version", async () => {
-    await expect(runForecastCycle({ repo, cache, ml }, { ...options, model: "lstm" }, new Map(), NOW)).rejects.toThrow(
-      /No active version of model "lstm"/,
-    );
+  it("forecasts every sensor once per model, under that model's version", async () => {
+    repo.models.push({ id: 7, name: "xgboost", version: "2026-12-01T00-00-00", active: true });
+    const state = new Map<string, string>();
+    const r = await runForecastCycle({ repo, cache, ml }, { ...options, models: ["baseline", "xgboost"] }, state, NOW);
+    expect(r.forecasted).toEqual([
+      { model: "baseline", sensorId: "live-fresh" },
+      { model: "xgboost", sensorId: "live-fresh" },
+    ]);
+    expect(ml.calls.map((c) => c.model)).toEqual(["baseline", "xgboost"]);
+    expect(new Set(repo.predictions.map((p) => p.modelVersionId))).toEqual(new Set([1, 7]));
+
+    const again = await runForecastCycle({ repo, cache, ml }, { ...options, models: ["baseline", "xgboost"] }, state, NOW);
+    expect(again.forecasted).toEqual([]);
+    expect(again.skippedUnchanged).toBe(2);
+  });
+
+  it("skips models with no active version and keeps forecasting with the rest", async () => {
+    const r = await runForecastCycle({ repo, cache, ml }, { ...options, models: ["xgboost", "baseline"] }, new Map(), NOW);
+    expect(r.skippedModels).toEqual(["xgboost"]);
+    expect(r.forecasted).toEqual([{ model: "baseline", sensorId: "live-fresh" }]);
   });
 });
