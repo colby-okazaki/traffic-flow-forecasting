@@ -10,6 +10,7 @@ from .records import ReadingRecord, SensorRecord
 
 
 def upsert_sensors(conn: psycopg.Connection, sensors: Sequence[SensorRecord]) -> None:
+    """Add new sensors and update changed ones. Unchanged rows are not rewritten, since this runs on every start."""
     with conn.cursor() as cur:
         cur.executemany(
             """
@@ -19,6 +20,10 @@ def upsert_sensors(conn: psycopg.Connection, sensors: Sequence[SensorRecord]) ->
                 name = EXCLUDED.name, road = EXCLUDED.road, direction = EXCLUDED.direction,
                 latitude = EXCLUDED.latitude, longitude = EXCLUDED.longitude,
                 lanes = EXCLUDED.lanes, source = EXCLUDED.source, postmile = EXCLUDED.postmile
+            WHERE (sensors.name, sensors.road, sensors.direction, sensors.latitude, sensors.longitude,
+                   sensors.lanes, sensors.source, sensors.postmile)
+               IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.road, EXCLUDED.direction, EXCLUDED.latitude, EXCLUDED.longitude,
+                   EXCLUDED.lanes, EXCLUDED.source, EXCLUDED.postmile)
             """,
             [(s.id, s.name, s.road, s.direction, s.latitude, s.longitude, s.lanes, s.source, s.postmile) for s in sensors],
         )

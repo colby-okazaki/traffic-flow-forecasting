@@ -1,0 +1,68 @@
+# Collecting readings around the clock
+
+Training needs weeks of unbroken history, and the live feed only keeps about 35 minutes. The
+[Collect readings](../.github/workflows/collect-readings.yml) workflow stores new readings in a hosted
+Postgres database every 15 minutes, so history keeps growing while your own computer is off. Forecasts,
+the map and training still run locally.
+
+## What it uses
+
+| Part | Runs on | Use |
+| --- | --- | --- |
+| Collector | GitHub Actions | Standard runners are free for public repositories |
+| Database | [Neon](https://neon.com) free plan (1 GB, 100 compute-hours a month) | About 9 MB a day, and around 65 compute-hours a month at the smallest compute size |
+
+Only measured readings are stored. Caltrans' estimates, which fill gaps on the map, are many times as
+many rows and are never used for training.
+
+Keep the repository public: a private one has a limited number of free minutes, and this workflow would
+use them up.
+
+## Setup
+
+1. Create a project at [neon.com](https://neon.com): Postgres 17, region **AWS US West 2 (Oregon)**.
+   Keep the compute size at 0.25 CU (both minimum and maximum), so that it stays within the free hours.
+2. On the project dashboard click **Connect**, turn **Connection pooling** off and copy the connection
+   string. It contains a password, so keep it out of the repository.
+3. In the GitHub repository, open **Settings → Secrets and variables → Actions**. Add a **secret** named
+   `READINGS_DATABASE_URL` with the connection string, and a **variable** named `COLLECT_READINGS` set to
+   `true`.
+4. Open **Actions → Collect readings → Run workflow** for the first run, which also creates the tables.
+   After that it runs on its own. Set `COLLECT_READINGS` to anything else to pause it.
+
+Things to know:
+
+- Scheduled runs can start late when GitHub is busy. Each run stores everything the feed still has, so
+  only gaps of more than about 35 minutes between runs lose readings. Past days can be filled in from the
+  PeMS Clearinghouse (see the [README](../README.md)).
+- GitHub switches off scheduled workflows in a public repository after 60 days without activity. Turn it
+  back on from the workflow's page under **Actions**.
+- Readings are kept for 75 days. Set the variable `RETAIN_READINGS_DAYS` to change that.
+
+## Moving readings between databases
+
+`ingest.copy_readings` adds the readings one database has and the other is missing. It can be run again at
+any time and never deletes or overwrites. From `services/ingest`, with the local stack running:
+
+```bash
+export READINGS_DATABASE_URL='the Neon connection string'
+export DATABASE_URL='postgresql://traffic:traffic@localhost:5432/traffic'
+```
+
+Send history that was collected locally (once, after the first run of the workflow):
+
+```bash
+.venv/bin/python -m ingest.copy_readings --from "$DATABASE_URL" --to "$READINGS_DATABASE_URL"
+```
+
+Bring the collected history down before training:
+
+```bash
+.venv/bin/python -m ingest.copy_readings --from "$READINGS_DATABASE_URL" --to "$DATABASE_URL"
+```
+
+Then train, which prints the scores against both baselines:
+
+```bash
+docker compose run --rm train
+```

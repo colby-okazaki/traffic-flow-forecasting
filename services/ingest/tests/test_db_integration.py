@@ -104,6 +104,65 @@ def test_live_ingester_audits_each_file_with_reasons(conn):
     assert [(i, round(v, 1) if v else v) for i, v in ff] == [("pems-717046", None), ("pems-717047", 65.0)]
 
 
+def test_readings_only_stores_no_estimates(conn):
+    from ingest import db
+    from ingest.live import LiveIngester
+
+    sensors = [SENSOR, SensorRecord("pems-717047", "I-10 Westbound: Alameda St", "I-10", "W", 34.03, -118.27, 4, "pems")]
+    ingester = LiveIngester(feed=None, conn=conn, readings_only=True)
+    ingester.sensors = sensors
+    db.upsert_sensors(conn, sensors)
+    ingester.store("a", "12/07/2026 10:50:00\n717046,452,.11,59,1,1,59,,0,50,100\n717047,459,.10,59.6,1,1,59.6,,0,0,0\n")
+    ingester.refresh_estimates(datetime.now(timezone.utc), force=True)
+    assert conn.execute("SELECT count(*) FROM readings").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM estimates").fetchone()[0] == 0
+
+
+def test_unchanged_sensors_are_not_rewritten(conn):
+    from ingest import db
+
+    other = SensorRecord("pems-717047", "I-10 Westbound: Alameda St", "I-10", "W", 34.03, -118.27, 4, "pems")
+    db.upsert_sensors(conn, [SENSOR, other])
+    conn.commit()
+    before = dict(conn.execute("SELECT id, xmin::text FROM sensors").fetchall())
+    db.upsert_sensors(conn, [SENSOR, SensorRecord(**{**other.__dict__, "lanes": 5})])
+    conn.commit()
+    after = dict(conn.execute("SELECT id, xmin::text FROM sensors").fetchall())
+    assert after[SENSOR.id] == before[SENSOR.id]
+    assert after[other.id] != before[other.id]
+
+
+def test_copy_readings_fills_gaps_and_leaves_synthetic_data_behind(conn):
+    import psycopg
+
+    from ingest import db
+    from ingest.copy_readings import copy_readings
+
+    conn.execute("DROP SCHEMA IF EXISTS copy_target CASCADE")
+    conn.execute("CREATE SCHEMA copy_target")
+    for table in ("sensors", "readings"):
+        conn.execute(f"CREATE TABLE copy_target.{table} (LIKE public.{table} INCLUDING ALL)")
+    synthetic = SensorRecord("syn-1", "Synthetic", "I-405", "N", 34.0, -118.4, 5, "synthetic")
+    db.upsert_sensors(conn, [SENSOR, synthetic])
+    db.insert_readings(conn, readings(6) + [ReadingRecord("syn-1", T0, 1000, 60.0, None)])
+    conn.commit()
+    try:
+        with psycopg.connect(DATABASE_URL, options="-c search_path=copy_target") as dst:
+            db.upsert_sensors(dst, [SENSOR])
+            # It already has the first reading, with its own value, and the fourth; it also has one the source lacks.
+            kept = [ReadingRecord(SENSOR.id, T0, 5, 60.0, None), *readings(1, T0 + timedelta(minutes=15))]
+            db.insert_readings(dst, kept + readings(1, T0 + timedelta(hours=3)))
+            dst.commit()
+            assert copy_readings(conn, dst) == (4, 4)
+            assert copy_readings(conn, dst) == (0, 0)
+            assert dst.execute("SELECT count(*), min(flow_vph) FROM readings").fetchone() == (7, 5)
+            assert dst.execute("SELECT array_agg(id) FROM sensors").fetchone()[0] == [SENSOR.id]
+    finally:
+        conn.rollback()
+        conn.execute("DROP SCHEMA copy_target CASCADE")
+        conn.commit()
+
+
 def test_schema_rejects_impossible_values(conn):
     import psycopg
 

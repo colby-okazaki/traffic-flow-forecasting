@@ -1,0 +1,59 @@
+name: Collect readings
+
+# Stores new PeMS readings in a hosted Postgres database every 15 minutes, so training history keeps
+# growing without a computer left on. Setup: docs/COLLECTING.md.
+#
+# The feed keeps about 35 minutes of files and every run stores all it is missing, so a run that starts
+# late, or one that fails, usually loses nothing. Runs only when the repository variable
+# COLLECT_READINGS is "true".
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *" # away from the hour, when GitHub is busiest
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collect-readings
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: vars.COLLECT_READINGS == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DATABASE_URL: ${{ secrets.READINGS_DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/ingest/requirements.txt
+      - run: pip install -q -r services/ingest/requirements.txt
+
+      - name: Apply new migrations
+        run: |
+          test -n "$DATABASE_URL" || { echo "::error::The READINGS_DATABASE_URL secret is not set"; exit 1; }
+          # dbmate rejects the channel_binding option that Neon adds to its connection strings. The connection
+          # is still encrypted. Logs are public, so the changed string and the password are masked as well.
+          DATABASE_URL="$(printf '%s' "$DATABASE_URL" | sed -E 's/([?&])channel_binding=[^&]*&?/\1/; s/[?&]$//')"
+          echo "::add-mask::$DATABASE_URL"
+          echo "::add-mask::$(printf '%s' "$DATABASE_URL" | sed -E 's#^[^:]+://[^:]*:([^@]*)@.*#\1#')"
+          docker run --rm --network host -e DATABASE_URL -v "$PWD/db/migrations:/db/migrations:ro" \
+            ghcr.io/amacneil/dbmate:2.38.1 --migrations-dir /db/migrations --no-dump-schema migrate
+
+      - name: Store new readings
+        working-directory: services/ingest
+        run: python -m ingest.live --once --readings-only
+
+      # About 9 MB a day with indexes, so 75 days (about 700 MB) fit a 1 GB free plan.
+      - name: Drop the oldest readings
+        working-directory: services/ingest
+        env:
+          RETAIN_READINGS_DAYS: ${{ vars.RETAIN_READINGS_DAYS || '75' }}
+          RETAIN_RUNS_DAYS: "30"
+        run: python -m ingest.prune
