@@ -98,34 +98,46 @@ export default function App() {
   // Live traffic: refreshed whenever a newer reading arrives.
   useEffect(() => {
     if (!source) return;
+    let cancelled = false;
     api
       .traffic(source, mapModel)
       .then((t) => {
+        if (cancelled) return;
         setLiveTraffic(t);
         setTrafficError(null);
       })
-      .catch((e) => setTrafficError(`Traffic is unavailable: ${(e as Error).message}`));
+      .catch((e) => !cancelled && setTrafficError(`Traffic is unavailable: ${(e as Error).message}`));
+    return () => {
+      cancelled = true;
+    };
   }, [source, mapModel, newestIso]);
 
-  // Another time on the map. Dragging the slider asks for many times; only the one it stops on is loaded.
+  // Another time on the map. Dragging the slider asks for many times; only the one it stops on is loaded,
+  // and an answer that arrives after the time has changed again is dropped.
   useEffect(() => {
     if (!source || offset === 0 || !newestIso) {
       setMapTraffic(null);
       return;
     }
     const at = new Date(Date.parse(newestIso) + offset * 60_000).toISOString();
+    let cancelled = false;
     const timer = setTimeout(() => {
       setTrafficLoading(true);
       api
         .traffic(source, mapModel, at)
         .then((t) => {
+          if (cancelled) return;
           setMapTraffic(t);
           setTrafficError(null);
         })
-        .catch((e) => setTrafficError(`Traffic is unavailable: ${(e as Error).message}`))
-        .finally(() => setTrafficLoading(false));
+        .catch((e) => !cancelled && setTrafficError(`Traffic is unavailable: ${(e as Error).message}`))
+        .finally(() => !cancelled && setTrafficLoading(false));
     }, 200);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      setTrafficLoading(false);
+    };
   }, [source, mapModel, offset, newestIso]);
 
   // The network outlook, once per new reading and only where it is shown.

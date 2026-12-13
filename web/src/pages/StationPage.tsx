@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, UNITS, type Comparison, type ModelSummary, type Outlook, type Sensor, type Target, type Traffic } from "../api";
 import { DIRECTIONS, LevelPill, placeName, RoadShield } from "../components/Brand";
 import { ForecastChart } from "../components/ForecastChart";
@@ -52,7 +52,10 @@ export function StationPage({ id, sensors, traffic, models, timeZone, live, now,
     setModel((cur) => (learned && cur === "baseline" ? "xgboost" : targetModels.some((m) => m.name === cur) ? cur : "baseline"));
   }, [targetModels]);
 
+  // Counts loads, so an answer for a detector or option that is no longer shown is dropped when it arrives late.
+  const loads = useRef(0);
   const load = useCallback(async () => {
+    const current = ++loads.current;
     if (!sensor?.latestReadingAt) return;
     try {
       const [c, o] = await Promise.all([
@@ -60,15 +63,18 @@ export function StationPage({ id, sensors, traffic, models, timeZone, live, now,
         // The strip looks six hours ahead; the chart's typical line covers the same span ahead as behind, up to a day.
         api.outlook(id, target, hours, Math.max(6, Math.min(hours, 24))).catch(() => null),
       ]);
+      if (current !== loads.current) return;
       setComparison(c);
       setOutlook(o);
       setError(null);
     } catch (e) {
-      setError((e as Error).message);
+      if (current === loads.current) setError((e as Error).message);
     }
   }, [id, sensor?.latestReadingAt, hours, horizon, model, target]);
 
+  const latestLoad = useRef(load);
   useEffect(() => {
+    latestLoad.current = load;
     void load();
   }, [load]);
 
@@ -128,7 +134,8 @@ export function StationPage({ id, sensors, traffic, models, timeZone, live, now,
     setBusy(label);
     try {
       await action();
-      await load();
+      // The detector or options may have changed while this ran.
+      await latestLoad.current();
     } catch (e) {
       setError((e as Error).message);
     } finally {
