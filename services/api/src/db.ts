@@ -1,5 +1,14 @@
 import pg from "pg";
-import type { ModelVersion, NewPrediction, Prediction, Reading, Repository, Sensor } from "./types.js";
+import type {
+  IngestionRun,
+  ModelVersion,
+  NewPrediction,
+  Prediction,
+  Reading,
+  Repository,
+  Sensor,
+  SourceRunStats,
+} from "./types.js";
 
 export class PgRepository implements Repository {
   constructor(private readonly pool: pg.Pool) {}
@@ -108,5 +117,84 @@ export class PgRepository implements Repository {
       ],
     );
     return result.rowCount ?? 0;
+  }
+
+  private static readonly RUN_COLUMNS = `
+    id::int          AS "id",
+    source,
+    started_at       AS "startedAt",
+    finished_at      AS "finishedAt",
+    status,
+    rows_inserted    AS "rowsInserted",
+    rows_rejected    AS "rowsRejected",
+    rejected_reasons AS "rejectedReasons",
+    error`;
+
+  private static toRun(row: Record<string, unknown>): IngestionRun {
+    const iso = (d: unknown) => (d ? new Date(d as Date).toISOString() : null);
+    return { ...(row as unknown as IngestionRun), startedAt: iso(row.startedAt)!, finishedAt: iso(row.finishedAt) };
+  }
+
+  async listIngestionRuns({ source, limit }: { source?: string; limit: number }): Promise<IngestionRun[]> {
+    const { rows } = await this.pool.query(
+      `SELECT ${PgRepository.RUN_COLUMNS}
+         FROM ingestion_runs
+        WHERE $1::text IS NULL OR source = $1
+        ORDER BY started_at DESC, id DESC
+        LIMIT $2`,
+      [source ?? null, limit],
+    );
+    return rows.map(PgRepository.toRun);
+  }
+
+  async ingestionStats(since: Date): Promise<SourceRunStats[]> {
+    // DISTINCT ON reads the newest row per source from the (source, started_at DESC) index.
+    const [last, lastOk, totals, reasons] = await Promise.all([
+      this.pool.query(
+        `SELECT DISTINCT ON (source) ${PgRepository.RUN_COLUMNS}
+           FROM ingestion_runs ORDER BY source, started_at DESC, id DESC`,
+      ),
+      this.pool.query(
+        `SELECT DISTINCT ON (source) source, finished_at AS "finishedAt"
+           FROM ingestion_runs WHERE status = 'succeeded' ORDER BY source, started_at DESC, id DESC`,
+      ),
+      this.pool.query(
+        `SELECT source,
+                count(*)::int                                 AS runs,
+                count(*) FILTER (WHERE status = 'failed')::int AS "failedRuns",
+                sum(rows_inserted)::int                       AS "rowsInserted",
+                sum(rows_rejected)::int                       AS "rowsRejected"
+           FROM ingestion_runs WHERE started_at >= $1 GROUP BY source`,
+        [since],
+      ),
+      this.pool.query(
+        `SELECT source, reason, sum(n::int)::int AS count
+           FROM ingestion_runs, jsonb_each_text(rejected_reasons) AS r(reason, n)
+          WHERE started_at >= $1
+          GROUP BY source, reason`,
+        [since],
+      ),
+    ]);
+    const okAt = new Map(lastOk.rows.map((r) => [r.source as string, new Date(r.finishedAt).toISOString()]));
+    const totalsBySource = new Map(totals.rows.map((r) => [r.source as string, r]));
+    const reasonsBySource = new Map<string, Record<string, number>>();
+    for (const r of reasons.rows) {
+      const bucket = reasonsBySource.get(r.source) ?? {};
+      bucket[r.reason] = r.count;
+      reasonsBySource.set(r.source, bucket);
+    }
+    return last.rows.map((row) => {
+      const t = totalsBySource.get(row.source);
+      return {
+        source: row.source,
+        lastRun: PgRepository.toRun(row),
+        lastSuccessAt: okAt.get(row.source) ?? null,
+        runs: t?.runs ?? 0,
+        failedRuns: t?.failedRuns ?? 0,
+        rowsInserted: t?.rowsInserted ?? 0,
+        rowsRejected: t?.rowsRejected ?? 0,
+        rejectedReasons: reasonsBySource.get(row.source) ?? {},
+      };
+    });
   }
 }

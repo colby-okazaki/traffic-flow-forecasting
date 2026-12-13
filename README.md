@@ -13,10 +13,11 @@ The project is built as a set of small services rather than a single script, so 
 
 ## How it works
 
-1. **Ingest.** A live poller fetches the Minnesota DOT feed every 20 seconds, rolls the 30-second samples up into one 5-minute reading per station, and writes each interval as soon as it closes. Intervals with too few samples (after a restart or a feed outage) are dropped rather than stored, and half-written downloads are retried. Separately, a scheduled worker pulls new 15-minute WebTRIS readings every 6 hours, validates every row (missing values, impossible speeds, negative flow, duplicates, unknown sensors), and bulk-loads the clean rows into PostgreSQL. Runs are incremental — each one starts just before the newest stored reading — and every run is recorded with how many rows were inserted and rejected, and why.
+1. **Ingest.** A live poller fetches the Minnesota DOT feed every 20 seconds, rolls the 30-second samples up into one 5-minute reading per station, and writes each interval as soon as it closes. Intervals with too few samples (after a restart or a feed outage) are dropped rather than stored, and half-written downloads are retried. Separately, a scheduled worker pulls new 15-minute WebTRIS readings every 6 hours, validates every row (missing values, impossible speeds, negative flow, duplicates, unknown sensors), and bulk-loads the clean rows into PostgreSQL. Runs are incremental — each one starts just before the newest stored reading. Every run, and every 5-minute flush of the live poller, is recorded in an audit table with how many rows were inserted and rejected, and why.
 2. **Forecast.** A forecast worker checks for new live readings every minute and forecasts each sensor once per new reading. Forecasts can also be requested on demand. Either way, the API gathers the sensor's recent history and sends it to the model service, which returns predictions for each horizon (for example 15, 30 and 60 minutes ahead).
 3. **Store and serve.** Predictions are saved with the model version that produced them, so results stay traceable when models change. Recent predictions are cached in Redis and the cache is cleared whenever a new forecast is written.
 4. **Evaluate.** A backtest replays the model over a past window, forecasting at every 15-minute step using only data from before that step, and stores those predictions. The dashboard then reports MAE, RMSE and MAPE on actual vs. predicted flow.
+5. **Monitor.** The API reads the ingestion audit table and reports each feed as healthy, stale (it has missed three expected runs in a row) or failing (its last run failed), with row counts and rejection reasons. The dashboard shows this in a Data feeds panel.
 
 Every time window is anchored at each sensor's newest reading ("as of" time) rather than the clock. For live sensors that is a few minutes ago; for WebTRIS, which is published months late, it is the end of the published data. The same code serves both.
 
@@ -44,6 +45,8 @@ Every time window is anchored at each sensor's newest reading ("as of" time) rat
                 └──────────────┘  model registry → seasonal baseline, …
 ```
 
+Before anything else starts, a one-shot `migrate` service applies any pending schema migrations from `db/migrations` with dbmate.
+
 ## Tech stack
 
 | Layer | Technologies |
@@ -51,10 +54,10 @@ Every time window is anchored at each sensor's newest reading ("as of" time) rat
 | API | Node.js 24, Express 5, TypeScript, zod, node-postgres, ioredis |
 | Model service | Python 3.12, FastAPI, pydantic |
 | Ingestion | Python 3.12, psycopg 3 (COPY bulk loading) |
-| Database | PostgreSQL 17 |
+| Database | PostgreSQL 17, dbmate (versioned migrations) |
 | Cache | Redis 7 |
 | Frontend | React 19, Vite, Recharts, Leaflet (react-leaflet) |
-| Testing | Vitest, Supertest, pytest |
+| Testing | Vitest, Supertest, pytest, an end-to-end smoke test against the running stack |
 | Infrastructure | Docker, Docker Compose, GitHub Actions CI |
 
 ## Features
@@ -68,17 +71,20 @@ Every time window is anchored at each sensor's newest reading ("as of" time) rat
 - Scheduled forecasting worker that forecasts each live sensor once per new reading and skips sensors whose feed has gone quiet
 - Ingestion pipeline with pluggable data sources, retries with backoff, incremental runs, per-reason rejection counts, idempotent re-runs and an audit table of every run
 - Database schema for sensors, readings, model versions, predictions and ingestion runs, with constraints that reject physically impossible values
-- Dashboard with live and historical regions, auto-refresh for live data, a sensor map, actual-vs-predicted chart in each sensor's local time, horizon and time-window controls, and live error metrics (light and dark mode)
-- Unit tests plus integration tests that run against a real PostgreSQL in CI
+- Versioned schema migrations with dbmate, applied automatically on startup and checked in CI by applying, rolling back and re-applying every migration
+- Feed health monitoring: an audit log of every ingestion run with per-reason rejection counts, summarized per feed as healthy, stale or failing
+- Dashboard with live and historical regions, auto-refresh for live data, a sensor map, actual-vs-predicted chart in each sensor's local time, horizon and time-window controls, live error metrics and a data feed status panel (light and dark mode)
+- Unit tests for every service and the dashboard, integration tests against a real PostgreSQL, and an end-to-end smoke test of the whole Docker stack, all run in CI
 
 ## Project structure
 
 ```
-db/migrations/      PostgreSQL schema
+db/migrations/      Versioned PostgreSQL migrations (dbmate)
 services/api/       Express + TypeScript REST API
 services/ml/        FastAPI model service, models, backtesting
 services/ingest/    Data sources, validation, bulk loading
 web/                React dashboard
+scripts/            End-to-end smoke test
 .github/workflows/  CI
 docker-compose.yml  Local stack
 ```
@@ -87,7 +93,7 @@ docker-compose.yml  Local stack
 
 Requires Docker and Node.js 24.
 
-Start Postgres, Redis, the model service, the API, the live poller, the forecast worker and the WebTRIS scheduler:
+Start Postgres, Redis, the model service, the API, the live poller, the forecast worker and the WebTRIS scheduler. Database migrations run first, automatically:
 
 ```bash
 docker compose up -d --build
@@ -105,7 +111,7 @@ Start the dashboard:
 cd web && npm install && npm run dev
 ```
 
-Open http://localhost:5173, choose a region, pick a sensor on the map, click **Backtest window** to score the model over that period, or **Forecast next hour** to forecast forward from the newest reading.
+Open http://localhost:5173, choose a region, pick a sensor on the map, click **Backtest window** to score the model over that period, or **Forecast next hour** to forecast forward from the newest reading. The **Data feeds** panel at the bottom shows whether each feed is running.
 
 To run a one-off ingestion instead of waiting for the scheduler:
 
@@ -123,6 +129,8 @@ docker compose run --rm ingest --source webtris --incremental
 
 New sources plug in by implementing the `Source` interface in `services/ingest/ingest/sources/`.
 
+Schema changes go in a new numbered file in `db/migrations/`; see [db/README.md](db/README.md).
+
 ## API
 
 | Method | Path | Description |
@@ -135,8 +143,10 @@ New sources plug in by implementing the `Source` interface in `services/ingest/i
 | GET | `/api/sensors/:id/comparison?hours=24&horizon=15` | Actual vs. predicted series with MAE, RMSE and MAPE |
 | POST | `/api/sensors/:id/forecast` | Forecast forward from the newest reading. Body: `{ "model": "baseline", "horizonsMinutes": [15, 30, 60] }` |
 | POST | `/api/sensors/:id/backfill` | Backtest over past data. Body: `{ "hours": 168, "horizonsMinutes": [15, 30, 60], "stepMinutes": 15 }` |
+| GET | `/api/ingestion-runs?source=mndot&limit=50` | Ingestion audit log, newest first, with rejection reasons |
+| GET | `/api/ingestion-runs/summary?hours=24` | Each feed's health (`healthy`, `stale` or `failing`), last run, newest reading and totals for the window |
 
-Responses that depend on time include an `asOf` field with the sensor's newest reading. The model service also exposes `GET /health`, `GET /models`, `POST /predict` and `POST /predict/backfill` on port 8000.
+Responses that depend on time include an `asOf` field with the sensor's newest reading. A feed counts as stale after missing three expected runs; the expected interval per source comes from `FEED_SCHEDULES` (default `mndot=5,webtris=360`, in minutes). The model service also exposes `GET /health`, `GET /models`, `POST /predict` and `POST /predict/backfill` on port 8000.
 
 ## Running tests
 
@@ -158,6 +168,12 @@ Ingestion:
 cd services/ingest && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest
 ```
 
+Dashboard:
+
+```bash
+cd web && npm install && npm test
+```
+
 Integration tests for the API and ingestion run against a real PostgreSQL when `TEST_DATABASE_URL` is set, and are skipped otherwise. They drop and recreate the `public` schema, so point them at a throwaway database:
 
 ```bash
@@ -168,4 +184,10 @@ docker run -d --name traffic-testdb -e POSTGRES_USER=test -e POSTGRES_PASSWORD=t
 export TEST_DATABASE_URL=postgresql://test:test@localhost:15433/test
 ```
 
-CI runs all three test suites with a PostgreSQL service container, type-checks and builds the frontend, and builds every Docker image on each push.
+End-to-end smoke test (starts the API and its dependencies, ingests synthetic data, then checks forecasting, backtesting, caching and the ingestion audit through the API; needs `curl` and `jq`):
+
+```bash
+docker compose up -d --build api && scripts/smoke-test.sh
+```
+
+CI runs the API, model service, ingestion and dashboard tests (the integration tests against a PostgreSQL service container), applies, rolls back and re-applies every migration, builds every Docker image, and runs the smoke test against the full stack, on every push to `main` and every pull request.

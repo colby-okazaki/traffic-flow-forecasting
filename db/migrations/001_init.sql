@@ -1,5 +1,7 @@
 -- Traffic Flow Forecasting core schema.
--- Runs automatically on first `docker compose up` (mounted into docker-entrypoint-initdb.d).
+-- Applied by dbmate (the `migrate` service in docker-compose.yml); see db/README.md.
+
+-- migrate:up
 
 CREATE TABLE IF NOT EXISTS sensors (
     id          TEXT PRIMARY KEY,               -- source-specific station id, e.g. "pems-400001"
@@ -70,3 +72,10 @@ CREATE TABLE IF NOT EXISTS ingestion_runs (
 INSERT INTO model_versions (name, version, algorithm, is_active)
 VALUES ('baseline', 'v1', 'seasonal-average', true)
 ON CONFLICT (name, version) DO NOTHING;
+
+-- migrate:down
+DROP TABLE IF EXISTS ingestion_runs;
+DROP TABLE IF EXISTS predictions;
+DROP TABLE IF EXISTS model_versions;
+DROP TABLE IF EXISTS readings;
+DROP TABLE IF EXISTS sensors;

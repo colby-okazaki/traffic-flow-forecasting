@@ -40,6 +40,40 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  # Every migration must apply cleanly, roll back cleanly and apply again.
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U test -d test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://test:test@localhost:5432/test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply, roll back and re-apply every migration
+        run: |
+          dbmate() {
+            docker run --rm --network host -e DATABASE_URL -v "$PWD/db/migrations:/db/migrations:ro" \
+              ghcr.io/amacneil/dbmate:2.38.1 --migrations-dir /db/migrations --no-dump-schema "$@"
+          }
+          dbmate --wait up
+          for _ in db/migrations/*.sql; do dbmate rollback; done
+          tables=$(docker run --rm --network host postgres:17 psql "$DATABASE_URL" -Atc \
+            "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'schema_migrations'")
+          test "$tables" = 0 || { echo "rollback left $tables tables behind"; exit 1; }
+          dbmate up
+          dbmate status --exit-code
+
   ml:
     runs-on: ubuntu-latest
     defaults:
@@ -96,11 +130,18 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - run: npm test
       - run: npm run build
 
+  # Builds every image, starts the stack and runs an end-to-end check against it.
   docker:
     runs-on: ubuntu-latest
-    needs: [api, ml, ingest]
+    needs: [api, ml, ingest, migrations]
     steps:
       - uses: actions/checkout@v4
       - run: docker compose build
+      - run: docker compose up -d api
+      - run: scripts/smoke-test.sh
+      - name: Service logs
+        if: failure()
+        run: docker compose logs --no-color

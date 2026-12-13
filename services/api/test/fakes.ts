@@ -1,6 +1,7 @@
 import type {
   ForecastPoint,
   ForecastRequest,
+  IngestionRun,
   MlClient,
   ModelVersion,
   NewPrediction,
@@ -8,6 +9,7 @@ import type {
   Reading,
   Repository,
   Sensor,
+  SourceRunStats,
 } from "../src/types.js";
 
 export class FakeRepository implements Repository {
@@ -59,6 +61,59 @@ export class FakeRepository implements Repository {
     this.predictions.push(...rows.map((r) => ({ ...r, madeAt })));
     return rows.length;
   }
+
+  runs: IngestionRun[] = [];
+
+  private newestFirst() {
+    return [...this.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id - a.id);
+  }
+
+  async listIngestionRuns({ source, limit }: { source?: string; limit: number }) {
+    return this.newestFirst()
+      .filter((r) => source === undefined || r.source === source)
+      .slice(0, limit);
+  }
+
+  async ingestionStats(since: Date): Promise<SourceRunStats[]> {
+    const sources = [...new Set(this.runs.map((r) => r.source))].sort();
+    return sources.map((source) => {
+      const all = this.newestFirst().filter((r) => r.source === source);
+      const recent = all.filter((r) => new Date(r.startedAt) >= since);
+      const rejectedReasons: Record<string, number> = {};
+      for (const r of recent) {
+        for (const [reason, n] of Object.entries(r.rejectedReasons)) rejectedReasons[reason] = (rejectedReasons[reason] ?? 0) + n;
+      }
+      return {
+        source,
+        lastRun: all[0],
+        lastSuccessAt: all.find((r) => r.status === "succeeded")?.finishedAt ?? null,
+        runs: recent.length,
+        failedRuns: recent.filter((r) => r.status === "failed").length,
+        rowsInserted: recent.reduce((n, r) => n + r.rowsInserted, 0),
+        rowsRejected: recent.reduce((n, r) => n + r.rowsRejected, 0),
+        rejectedReasons,
+      };
+    });
+  }
+}
+
+let nextRunId = 1;
+
+/** A finished run `minutesAgo` before `now`, succeeded unless overridden. */
+export function sampleRun(source: string, minutesAgo: number, now: Date, overrides: Partial<IngestionRun> = {}): IngestionRun {
+  const started = new Date(now.getTime() - minutesAgo * 60_000);
+  return {
+    id: nextRunId++,
+    source,
+    startedAt: started.toISOString(),
+    finishedAt: new Date(started.getTime() + 1_000).toISOString(),
+    status: "succeeded",
+    rowsInserted: 20,
+    rowsRejected: 0,
+    rejectedReasons: {},
+    error: null,
+    ...overrides,
+  };
 }
 
 export class FakeMlClient implements MlClient {

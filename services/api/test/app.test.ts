@@ -2,7 +2,7 @@ import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { MemoryCache } from "../src/cache.js";
-import { FakeMlClient, FakeRepository, sampleSensor } from "./fakes.js";
+import { FakeMlClient, FakeRepository, sampleRun, sampleSensor } from "./fakes.js";
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 
@@ -140,5 +140,57 @@ describe("Traffic Flow Forecasting API", () => {
     repo.readings.push({ sensorId: "s-1", observedAt: minutesAgo(5), flowVph: 1, speedMph: 1, occupancy: null });
     const res = await request(app).post("/api/sensors/s-1/backfill").send({ hours: 24 * 60 });
     expect(res.status).toBe(400);
+  });
+
+  describe("ingestion runs", () => {
+    const NOW = new Date("2026-12-04T12:00:00Z");
+
+    beforeEach(() => {
+      app = createApp({ repo, cache: new MemoryCache(), ml, now: () => NOW, feedSchedules: { mndot: 5 } });
+      repo.runs.push(
+        sampleRun("mndot", 3, NOW, { rowsInserted: 19, rowsRejected: 1, rejectedReasons: { incomplete_interval: 1 } }),
+        sampleRun("mndot", 8, NOW, { rowsInserted: 18, rowsRejected: 2, rejectedReasons: { incomplete_interval: 2 } }),
+        sampleRun("mndot", 60 * 30, NOW, { rowsRejected: 7, rejectedReasons: { impossible_speed: 7 } }),
+        sampleRun("webtris", 60, NOW, { status: "failed", error: "HTTP 503", rowsInserted: 0 }),
+      );
+    });
+
+    it("lists runs newest first, filtered by source", async () => {
+      const all = await request(app).get("/api/ingestion-runs");
+      expect(all.status).toBe(200);
+      expect(all.body.data.map((r: { source: string }) => r.source)).toEqual(["mndot", "mndot", "webtris", "mndot"]);
+
+      const live = await request(app).get("/api/ingestion-runs?source=mndot&limit=2");
+      expect(live.body.data).toHaveLength(2);
+      expect(live.body.data[0].rejectedReasons).toEqual({ incomplete_interval: 1 });
+
+      expect((await request(app).get("/api/ingestion-runs?limit=0")).status).toBe(400);
+      expect((await request(app).get("/api/ingestion-runs?limit=500")).status).toBe(400);
+    });
+
+    it("summarizes each feed's health and totals over the window", async () => {
+      const res = await request(app).get("/api/ingestion-runs/summary?hours=24");
+      expect(res.status).toBe(200);
+      expect(res.body.generatedAt).toBe(NOW.toISOString());
+      const [mndot, webtris] = res.body.data;
+      expect(mndot).toMatchObject({
+        source: "mndot",
+        health: "healthy",
+        expectedEveryMinutes: 5,
+        runs: 2, // the 30-hour-old run is outside the window
+        rowsInserted: 37,
+        rowsRejected: 3,
+        rejectedReasons: { incomplete_interval: 3 },
+      });
+      expect(webtris).toMatchObject({ source: "webtris", health: "failing", problem: "Last run failed: HTTP 503", failedRuns: 1 });
+
+      expect((await request(app).get("/api/ingestion-runs/summary?hours=0")).status).toBe(400);
+    });
+
+    it("returns an empty summary before any ingestion has run", async () => {
+      repo.runs = [];
+      const res = await request(app).get("/api/ingestion-runs/summary");
+      expect(res.body.data).toEqual([]);
+    });
   });
 });

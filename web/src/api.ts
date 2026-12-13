@@ -22,6 +22,33 @@ export interface Comparison {
   points: ComparisonPoint[];
 }
 
+export interface IngestionRun {
+  id: number;
+  source: string;
+  startedAt: string;
+  finishedAt: string | null;
+  status: "running" | "succeeded" | "failed";
+  rowsInserted: number;
+  rowsRejected: number;
+  rejectedReasons: Record<string, number>;
+  error: string | null;
+}
+
+export interface FeedStatus {
+  source: string;
+  health: "healthy" | "stale" | "failing";
+  problem: string | null;
+  expectedEveryMinutes: number | null;
+  newestReadingAt: string | null;
+  lastRun: IngestionRun;
+  lastSuccessAt: string | null;
+  runs: number;
+  failedRuns: number;
+  rowsInserted: number;
+  rowsRejected: number;
+  rejectedReasons: Record<string, number>;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -34,6 +61,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   sensors: () => request<Sensor[]>("/api/sensors"),
+  feeds: (hours = 24) => request<FeedStatus[]>(`/api/ingestion-runs/summary?hours=${hours}`),
   comparison: (id: string, hours: number, horizon: number) =>
     request<Comparison>(`/api/sensors/${encodeURIComponent(id)}/comparison?hours=${hours}&horizon=${horizon}`),
   forecast: (id: string, horizonsMinutes: number[]) =>

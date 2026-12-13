@@ -11,6 +11,8 @@
   --danger-bg: #fef2f2;
   --danger: #b91c1c;
   --live: #dc2626;
+  --ok: #15803d;
+  --warn: #b45309;
   font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -29,6 +31,8 @@
     --danger-bg: #2a1215;
     --danger: #fca5a5;
     --live: #f87171;
+    --ok: #4ade80;
+    --warn: #fbbf24;
   }
 }
 
@@ -218,4 +222,126 @@ button:disabled {
   color: var(--muted);
   text-align: center;
   padding: 48px 0;
+}
+
+.feeds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.feeds-empty {
+  margin-top: 12px;
+}
+
+.feed {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.feed-stale {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+
+.feed-failing {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+
+.feed-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.feed h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.feed code {
+  font-size: 0.75rem;
+}
+
+.feed p.muted {
+  margin: 0;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.badge-healthy {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+.badge-stale {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+
+.badge-failing {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.feed-problem {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.feed-problem-stale {
+  color: var(--warn);
+}
+
+.feed-problem-failing {
+  color: var(--danger);
+}
+
+.feed-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 4px 0 0;
+}
+
+.feed-stats dt {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.feed-stats dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.feed-failed {
+  color: var(--danger);
+  font-weight: 400;
+  font-size: 0.75rem;
+}
+
+.feed-reasons {
+  font-size: 0.75rem;
 }

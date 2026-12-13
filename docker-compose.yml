@@ -11,12 +11,24 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./db/migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U traffic -d traffic"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Applies any pending schema migrations in db/migrations, then exits. Everything that uses the database waits for it.
+  migrate:
+    image: ghcr.io/amacneil/dbmate:2.38.1
+    command: ["--wait", "--no-dump-schema", "up"]
+    environment:
+      DATABASE_URL: postgres://traffic:traffic@postgres:5432/traffic?sslmode=disable
+      DBMATE_MIGRATIONS_DIR: /db/migrations
+    volumes:
+      - ./db/migrations:/db/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   redis:
     image: redis:7-alpine
@@ -47,8 +59,8 @@ services:
     ports:
       - "4000:4000"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       ml:
@@ -62,8 +74,8 @@ services:
     environment:
       DATABASE_URL: postgresql://traffic:traffic@postgres:5432/traffic
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   # Live data: polls the Minnesota DOT feed every 20 seconds and stores 5-minute readings.
@@ -73,8 +85,8 @@ services:
     environment:
       DATABASE_URL: postgresql://traffic:traffic@postgres:5432/traffic
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   # Forecasts every live sensor as soon as it has a new reading, so live accuracy is scored automatically.
@@ -88,8 +100,8 @@ services:
       FORECAST_SOURCES: mndot
       FORECAST_INTERVAL_SECONDS: 60
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       ml:
@@ -102,8 +114,8 @@ services:
     environment:
       DATABASE_URL: postgresql://traffic:traffic@postgres:5432/traffic
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     profiles: ["jobs"]
 
 volumes:

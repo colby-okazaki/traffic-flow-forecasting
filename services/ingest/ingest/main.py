@@ -68,6 +68,9 @@ def run_once(args: argparse.Namespace) -> int:
         if args.incremental:
             latest = db.latest_reading_time(conn, source.name)
 
+    # Open the audit row before fetching, so a download that fails is recorded as a failed run.
+    run_id = db.start_run(conn, source.name) if conn is not None else None
+    report = None
     try:
         start, end = resolve_window(datetime.now(timezone.utc), lookback_days, latest, args.incremental)
         print(f"[{source.name}] window {start:%Y-%m-%d %H:%M} -> {end:%Y-%m-%d %H:%M} UTC")
@@ -82,18 +85,17 @@ def run_once(args: argparse.Namespace) -> int:
         if conn is None:
             return 0
 
-        run_id = db.start_run(conn, source.name)
-        try:
-            db.upsert_sensors(conn, sensors)
-            inserted = db.insert_readings(conn, report.valid)
-            conn.commit()
-        except Exception as exc:
-            conn.rollback()
-            db.finish_run(conn, run_id, status="failed", rejected=report.rejected_total, error=str(exc))
-            raise
-        db.finish_run(conn, run_id, status="succeeded", inserted=inserted, rejected=report.rejected_total)
+        db.upsert_sensors(conn, sensors)
+        inserted = db.insert_readings(conn, report.valid)
+        conn.commit()
+        db.finish_run(conn, run_id, status="succeeded", inserted=inserted, reasons=report.rejected)
         print(f"[{source.name}] inserted {inserted} new rows (run {run_id})")
         return 0
+    except Exception as exc:
+        if conn is not None and run_id is not None:
+            conn.rollback()
+            db.finish_run(conn, run_id, status="failed", reasons=report.rejected if report else None, error=str(exc))
+        raise
     finally:
         if conn is not None:
             conn.close()

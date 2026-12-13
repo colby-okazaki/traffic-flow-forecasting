@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from .records import ReadingRecord, SensorRecord
 
@@ -69,15 +70,24 @@ def start_run(conn: psycopg.Connection, source: str) -> int:
 
 
 def finish_run(
-    conn: psycopg.Connection, run_id: int, *, status: str, inserted: int = 0, rejected: int = 0, error: str | None = None
+    conn: psycopg.Connection,
+    run_id: int,
+    *,
+    status: str,
+    inserted: int = 0,
+    reasons: Mapping[str, int] | None = None,
+    error: str | None = None,
 ) -> None:
+    """Close an audit row. `reasons` counts rejected rows by why they were rejected; their sum is `rows_rejected`."""
+    reasons = {k: v for k, v in (reasons or {}).items() if v}
     with conn.cursor() as cur:
         cur.execute(
             """
             UPDATE ingestion_runs
-               SET finished_at = now(), status = %s, rows_inserted = %s, rows_rejected = %s, error = %s
+               SET finished_at = now(), status = %s, rows_inserted = %s,
+                   rows_rejected = %s, rejected_reasons = %s, error = %s
              WHERE id = %s
             """,
-            (status, inserted, rejected, error, run_id),
+            (status, inserted, sum(reasons.values()), Jsonb(reasons), error, run_id),
         )
     conn.commit()

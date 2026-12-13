@@ -149,3 +149,15 @@ def test_live_ingester_emits_readings_once_the_feed_moves_past_a_bucket(capsys):
     assert sum(len(e) for e in emitted) == 1
     assert emitted[9][0].observed_at == base  # the 10th snapshot ends the 14:00 bucket
     assert "1 readings, 0 rejected" in capsys.readouterr().out
+
+
+def test_live_ingester_reports_an_interval_where_every_station_was_dropped(capsys):
+    base = datetime(2026, 11, 29, 14, 0, tzinfo=timezone.utc)
+    # Three samples in the 14:00 bucket (too few), then the feed moves on to 14:05.
+    snaps = [snapshot_at(base + timedelta(seconds=30 * i)) for i in (1, 2, 3)]
+    snaps.append(snapshot_at(base + timedelta(minutes=5, seconds=30)))
+    ingester = LiveIngester(FakeFeed(snaps))
+    emitted = [ingester.poll_once(base) for _ in snaps]
+    assert emitted == [[], [], [], []]
+    out = capsys.readouterr().out
+    assert "0 readings, 1 rejected {'incomplete_interval': 1}" in out

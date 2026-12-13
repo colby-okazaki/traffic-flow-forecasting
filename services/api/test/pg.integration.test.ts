@@ -12,6 +12,8 @@ const url = process.env.TEST_DATABASE_URL;
 const migrationsDir = join(import.meta.dirname, "../../../db/migrations");
 const T0 = new Date("2026-06-01T07:00:00.000Z");
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
+/** The `up` half of a dbmate migration file. */
+const upSection = (sql: string) => sql.split(/^-- migrate:down/m)[0];
 
 describe.skipIf(!url)("PgRepository (integration)", () => {
   const pool = new pg.Pool({ connectionString: url });
@@ -20,7 +22,7 @@ describe.skipIf(!url)("PgRepository (integration)", () => {
   beforeEach(async () => {
     await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
     for (const file of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort()) {
-      await pool.query(readFileSync(join(migrationsDir, file), "utf8"));
+      await pool.query(upSection(readFileSync(join(migrationsDir, file), "utf8")));
     }
     await pool.query(
       `INSERT INTO sensors (id, name, road, direction, latitude, longitude, source)
@@ -75,5 +77,48 @@ describe.skipIf(!url)("PgRepository (integration)", () => {
       predictedFlow: i,
     }));
     expect(await repo.savePredictions(rows)).toBe(2000);
+  });
+
+  it("lists ingestion runs and summarizes them per source", async () => {
+    const run = (source: string, startedMin: number, status: string, inserted: number, reasons: Record<string, number>) =>
+      pool.query(
+        `INSERT INTO ingestion_runs (source, started_at, finished_at, status, rows_inserted, rows_rejected, rejected_reasons, error)
+         VALUES ($1, $2, $2::timestamptz + interval '2 seconds', $3, $4, $5, $6, $7)`,
+        [
+          source,
+          at(startedMin),
+          status,
+          inserted,
+          Object.values(reasons).reduce((a, b) => a + b, 0),
+          JSON.stringify(reasons),
+          status === "failed" ? "boom" : null,
+        ],
+      );
+    await run("mndot", 0, "succeeded", 20, { incomplete_interval: 2 });
+    await run("mndot", 5, "succeeded", 19, { incomplete_interval: 1, impossible_speed: 1 });
+    await run("mndot", 10, "failed", 0, {});
+    await run("webtris", -600, "succeeded", 500, { duplicate: 4 });
+
+    const runs = await repo.listIngestionRuns({ limit: 10 });
+    expect(runs.map((r) => [r.source, r.status])).toEqual([
+      ["mndot", "failed"],
+      ["mndot", "succeeded"],
+      ["mndot", "succeeded"],
+      ["webtris", "succeeded"],
+    ]);
+    expect(runs[1]).toMatchObject({ rowsInserted: 19, rowsRejected: 2, rejectedReasons: { incomplete_interval: 1, impossible_speed: 1 } });
+    expect(runs[1].startedAt).toBe(at(5).toISOString());
+    expect(await repo.listIngestionRuns({ source: "webtris", limit: 10 })).toHaveLength(1);
+
+    const stats = await repo.ingestionStats(at(-1));
+    expect(stats.map((s) => s.source)).toEqual(["mndot", "webtris"]);
+    const [mndot, webtris] = stats;
+    expect(mndot.lastRun.status).toBe("failed");
+    expect(mndot.lastSuccessAt).toBe(new Date(at(5).getTime() + 2000).toISOString());
+    expect(mndot).toMatchObject({ runs: 3, failedRuns: 1, rowsInserted: 39, rowsRejected: 4 });
+    expect(mndot.rejectedReasons).toEqual({ incomplete_interval: 3, impossible_speed: 1 });
+    // The WebTRIS run started before the cutoff: it is still the newest run, but not in the totals.
+    expect(webtris).toMatchObject({ runs: 0, rowsInserted: 0, rejectedReasons: {} });
+    expect(webtris.lastSuccessAt).not.toBeNull();
   });
 });

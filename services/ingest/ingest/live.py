@@ -145,7 +145,8 @@ class LiveIngester:
         snap = self.feed.snapshot()
         self.aggregator.add(snap)
         completed = self.aggregator.pop_completed(snap.ends_at)
-        if completed:
+        # Record a run even when every station was dropped, so an outage shows up in the audit log.
+        if completed or self.aggregator.dropped_incomplete:
             self.store(completed)
         return completed
 
@@ -153,29 +154,30 @@ class LiveIngester:
         report = validate_readings(
             readings, known_sensors={s.id for s in self.sensors}, lanes={s.id: s.lanes for s in self.sensors}
         )
-        interval = readings[0].observed_at
-        dropped = self.aggregator.dropped_incomplete if self.aggregator else 0
-        if self.aggregator:
+        reasons = dict(report.rejected)
+        if self.aggregator and self.aggregator.dropped_incomplete:
+            reasons["incomplete_interval"] = self.aggregator.dropped_incomplete
             self.aggregator.dropped_incomplete = 0
-        rejected = report.rejected_total + dropped
+        rejected = sum(reasons.values())
+        label = f"{readings[0].observed_at:%H:%M}Z" if readings else "interval"
         if self.conn is None:
             for r in report.valid:
                 print(f"  {r.sensor_id:12} {r.observed_at:%H:%M}Z flow={r.flow_vph:>7} speed={r.speed_mph} occ={r.occupancy}")
-            print(f"[mndot] {interval:%H:%M}Z: {len(report.valid)} readings, {rejected} rejected", flush=True)
+            print(f"[mndot] {label}: {len(report.valid)} readings, {rejected} rejected {reasons or ''}", flush=True)
             return
 
         from . import db
 
         run_id = db.start_run(self.conn, "mndot")
         try:
-            inserted = db.insert_readings(self.conn, report.valid)
+            inserted = db.insert_readings(self.conn, report.valid) if report.valid else 0
             self.conn.commit()
         except Exception as exc:
             self.conn.rollback()
-            db.finish_run(self.conn, run_id, status="failed", rejected=rejected, error=str(exc))
+            db.finish_run(self.conn, run_id, status="failed", reasons=reasons, error=str(exc))
             raise
-        db.finish_run(self.conn, run_id, status="succeeded", inserted=inserted, rejected=rejected)
-        print(f"[mndot] {interval:%H:%M}Z: inserted {inserted}, rejected {rejected}", flush=True)
+        db.finish_run(self.conn, run_id, status="succeeded", inserted=inserted, reasons=reasons)
+        print(f"[mndot] {label}: inserted {inserted}, rejected {rejected} {reasons or ''}", flush=True)
 
 
 def run(args: argparse.Namespace) -> int:

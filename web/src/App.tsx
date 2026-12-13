@@ -1,42 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, type Comparison, type Sensor } from "./api";
+import { api, type Comparison, type FeedStatus, type Sensor } from "./api";
+import { FeedStatusPanel } from "./components/FeedStatusPanel";
 import { ForecastChart } from "./components/ForecastChart";
 import { SensorMap } from "./components/SensorMap";
+import { timeAgo } from "./format";
+import { REGION_ORDER, REGIONS, regionFor } from "./regions";
 
 const HORIZONS = [15, 30, 60];
 
-const LIVE_REFRESH_MS = 60_000;
-
-interface Region {
-  label: string;
-  /** Traffic patterns only make sense in local clock time (rush hour is 8 a.m. where the road is). */
-  timeZone: string;
-  live: boolean;
-  attribution?: string;
-}
-
-const REGIONS: Record<string, Region> = {
-  mndot: {
-    label: "Minneapolis–St Paul (live)",
-    timeZone: "America/Chicago",
-    live: true,
-    attribution: "Traffic data: Minnesota Department of Transportation, updated every 30 seconds. Times shown in Central time.",
-  },
-  webtris: {
-    label: "London (historical)",
-    timeZone: "Europe/London",
-    live: false,
-    attribution: "Traffic data: National Highways WebTRIS, published under the Open Government Licence. Times shown in UK local time.",
-  },
-  synthetic: { label: "Synthetic (Los Angeles)", timeZone: "America/Los_Angeles", live: false },
-};
-const regionFor = (source: string): Region => REGIONS[source] ?? { label: source, timeZone: "UTC", live: false };
-const REGION_ORDER = Object.keys(REGIONS);
-
-function minutesAgo(iso: string, now: number) {
-  const m = Math.max(0, Math.round((now - new Date(iso).getTime()) / 60_000));
-  return m < 1 ? "just now" : m < 120 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
-}
+/** How often live data, forecasts and feed health are refreshed. */
+const REFRESH_MS = 60_000;
+const FEED_WINDOW_HOURS = 24;
 
 export default function App() {
   const [sensors, setSensors] = useState<Sensor[]>([]);
@@ -48,6 +22,7 @@ export default function App() {
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [feeds, setFeeds] = useState<FeedStatus[] | null>(null);
 
   const loadSensors = useCallback(async () => {
     try {
@@ -65,9 +40,22 @@ export default function App() {
     }
   }, []);
 
+  // Feed health is secondary, so a failure here leaves the rest of the dashboard alone.
+  const loadFeeds = useCallback(async () => {
+    try {
+      setFeeds(await api.feeds(FEED_WINDOW_HOURS));
+      setNow(Date.now());
+    } catch {
+      setFeeds(null);
+    }
+  }, []);
+
   useEffect(() => {
     void loadSensors();
-  }, [loadSensors]);
+    void loadFeeds();
+    const timer = setInterval(() => void loadFeeds(), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [loadSensors, loadFeeds]);
 
   const sources = REGION_ORDER.filter((r) => sensors.some((x) => x.source === r)).concat(
     [...new Set(sensors.map((x) => x.source))].filter((r) => !REGIONS[r]),
@@ -100,7 +88,7 @@ export default function App() {
     const timer = setInterval(() => {
       void loadSensors();
       void load();
-    }, LIVE_REFRESH_MS);
+    }, REFRESH_MS);
     return () => clearInterval(timer);
   }, [region.live, load, loadSensors]);
 
@@ -172,7 +160,7 @@ export default function App() {
                   selected.lanes ? `${selected.lanes} lanes` : null,
                   selected.latestReadingAt
                     ? region.live
-                      ? `latest reading ${minutesAgo(selected.latestReadingAt, now)}`
+                      ? `latest reading ${timeAgo(selected.latestReadingAt, now)}`
                       : `data through ${dateTimeFmt.format(new Date(selected.latestReadingAt))}`
                     : "no data yet",
                 ]
@@ -234,6 +222,8 @@ export default function App() {
         )}
         {region.attribution && <p className="muted attribution">{region.attribution}</p>}
       </section>
+
+      {feeds && <FeedStatusPanel feeds={feeds} hours={FEED_WINDOW_HOURS} now={now} />}
     </div>
   );
 }
