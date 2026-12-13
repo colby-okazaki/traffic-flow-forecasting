@@ -8,16 +8,18 @@ interface Props {
   onSelect: (id: string) => void;
 }
 
-/** Fits the map to all sensors once they load. */
+/** Fits the map to the sensors when the set of sensors changes (not on every data refresh). */
 function FitToSensors({ sensors }: { sensors: Sensor[] }) {
   const map = useMap();
+  const key = sensors.map((s) => s.id).join(",");
   useEffect(() => {
     if (sensors.length === 0) return;
     map.fitBounds(
       sensors.map((s) => [s.latitude, s.longitude] as [number, number]),
       { padding: [32, 32], maxZoom: 12 },
     );
-  }, [map, sensors]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refit only when the sensor ids change
+  }, [map, key]);
   return null;
 }
 

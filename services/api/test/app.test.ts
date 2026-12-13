@@ -6,7 +6,7 @@ import { FakeMlClient, FakeRepository, sampleSensor } from "./fakes.js";
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 
-describe("FlowCast API", () => {
+describe("Traffic Flow Forecasting API", () => {
   let repo: FakeRepository;
   let ml: FakeMlClient;
   let app: ReturnType<typeof createApp>;

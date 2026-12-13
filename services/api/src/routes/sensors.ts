@@ -2,13 +2,17 @@ import { Router } from "express";
 import { z } from "zod";
 import { computeErrorMetrics, mergeActualVsPredicted } from "../comparison.js";
 import { HttpError } from "../errors.js";
-import type { Cache, ForecastResult, MlClient, Repository, Sensor } from "../types.js";
-
-const MINUTE_MS = 60 * 1000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
-const HISTORY_DAYS = 28; // four weeks of weekday/time-of-day seasonality
-const MAX_ROWS_PER_DAY = 24 * 12; // 5-minute intervals, the finest any source provides
+import {
+  DAY_MS,
+  forecastSensor,
+  HISTORY_DAYS,
+  HOUR_MS,
+  justAfter,
+  MAX_ROWS_PER_DAY,
+  MINUTE_MS,
+  savePoints,
+} from "../forecasting.js";
+import type { Cache, MlClient, Repository, Sensor } from "../types.js";
 
 const readingsQuery = z.object({
   hours: z.coerce.number().int().min(1).max(24 * 90).default(24),
@@ -54,13 +58,9 @@ function asOf(sensor: Sensor): Date | null {
   return sensor.latestReadingAt ? new Date(sensor.latestReadingAt) : null;
 }
 
-/** Exclusive upper bound that still includes the newest reading. */
-function justAfter(d: Date): Date {
-  return new Date(d.getTime() + 1);
-}
-
 export function sensorRouter({ repo, cache, ml, cacheTtlSeconds }: SensorRouterDeps): Router {
   const router = Router();
+  const deps = { repo, cache, ml };
 
   async function requireSensor(id: string) {
     const sensor = await repo.getSensor(id);
@@ -72,20 +72,6 @@ export function sensorRouter({ repo, cache, ml, cacheTtlSeconds }: SensorRouterD
     const latest = asOf(sensor);
     if (!latest) throw new HttpError(422, `Sensor ${sensor.id} has no readings yet`);
     return latest;
-  }
-
-  async function savePoints(sensor: Sensor, modelVersionId: number, result: ForecastResult) {
-    const saved = await repo.savePredictions(
-      result.points.map((p) => ({
-        sensorId: sensor.id,
-        modelVersionId,
-        targetTime: p.targetTime,
-        horizonMinutes: p.horizonMinutes,
-        predictedFlow: p.predictedFlow,
-      })),
-    );
-    await cache.delByPrefix(`predictions:${sensor.id}:`);
-    return saved;
   }
 
   async function activeModel(name: string) {
@@ -163,18 +149,10 @@ export function sensorRouter({ repo, cache, ml, cacheTtlSeconds }: SensorRouterD
     const latest = requireData(sensor);
     const modelVersion = await activeModel(model);
 
-    const from = new Date(latest.getTime() - HISTORY_DAYS * DAY_MS);
-    const history = await repo.getReadings(sensor.id, from, justAfter(latest), HISTORY_DAYS * MAX_ROWS_PER_DAY);
-    const result = await ml.forecast({
-      sensorId: sensor.id,
-      model,
-      horizonsMinutes,
-      history: history.map((h) => ({ observedAt: h.observedAt, flowVph: h.flowVph })),
-    });
-    const saved = await savePoints(sensor, modelVersion.id, result);
+    const { saved, points } = await forecastSensor(deps, sensor, latest, model, modelVersion, horizonsMinutes);
 
     res.status(201).json({
-      data: { sensorId: sensor.id, model, modelVersion: modelVersion.version, asOf: sensor.latestReadingAt, saved, points: result.points },
+      data: { sensorId: sensor.id, model, modelVersion: modelVersion.version, asOf: sensor.latestReadingAt, saved, points },
     });
   });
 
@@ -206,7 +184,7 @@ export function sensorRouter({ repo, cache, ml, cacheTtlSeconds }: SensorRouterD
       cutoffs,
       history: history.map((h) => ({ observedAt: h.observedAt, flowVph: h.flowVph })),
     });
-    const saved = await savePoints(sensor, modelVersion.id, result);
+    const saved = await savePoints(deps, sensor, modelVersion.id, result);
 
     res.status(201).json({
       data: { sensorId: sensor.id, model, modelVersion: modelVersion.version, asOf: sensor.latestReadingAt, cutoffs: cutoffs.length, saved },

@@ -1,4 +1,4 @@
--- FlowCast core schema.
+-- Traffic Flow Forecasting core schema.
 -- Runs automatically on first `docker compose up` (mounted into docker-entrypoint-initdb.d).
 
 CREATE TABLE IF NOT EXISTS sensors (

@@ -48,7 +48,7 @@ HttpGet = Callable[[str], HttpResponse]
 
 def urllib_get(url: str, timeout: float = 60, retries: int = 3) -> HttpResponse:
     """GET with retries and exponential backoff on network errors and 5xx responses."""
-    request = urllib.request.Request(url, headers={"User-Agent": "flowcast-ingest", "Accept": "application/json"})
+    request = urllib.request.Request(url, headers={"User-Agent": "traffic-flow-forecasting-ingest", "Accept": "application/json"})
     for attempt in range(retries + 1):
         try:
             with urllib.request.urlopen(request, timeout=timeout) as res:

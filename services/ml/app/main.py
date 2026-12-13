@@ -51,7 +51,7 @@ class PredictResponse(BaseModel):
 
 def create_app(registry: ModelRegistry | None = None) -> FastAPI:
     registry = registry or default_registry()
-    app = FastAPI(title="FlowCast ML Service", version="0.1.0")
+    app = FastAPI(title="Traffic Flow Forecasting ML Service", version="0.1.0")
 
     @app.get("/health")
     def health() -> dict[str, object]:

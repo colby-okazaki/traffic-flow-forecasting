@@ -11,7 +11,7 @@ const ml = new HttpMlClient(config.ML_SERVICE_URL);
 
 const app = createApp({ repo, cache, ml, cacheTtlSeconds: config.PREDICTION_CACHE_TTL_SECONDS });
 const server = app.listen(config.PORT, () => {
-  console.log(`FlowCast API listening on :${config.PORT}`);
+  console.log(`Traffic Flow Forecasting API listening on :${config.PORT}`);
 });
 
 async function shutdown(signal: string) {

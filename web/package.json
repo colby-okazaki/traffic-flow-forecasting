@@ -1,5 +1,5 @@
 {
-  "name": "@flowcast/web",
+  "name": "traffic-flow-forecasting-web",
   "version": "0.1.0",
   "private": true,
   "type": "module",

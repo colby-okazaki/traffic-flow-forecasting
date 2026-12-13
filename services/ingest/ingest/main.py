@@ -24,7 +24,7 @@ def parse_duration(text: str) -> timedelta:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Ingest traffic readings into FlowCast")
+    p = argparse.ArgumentParser(description="Ingest traffic readings into the forecasting database")
     p.add_argument("--source", default="synthetic", choices=sorted(SOURCES))
     p.add_argument("--days", type=int, help="how many days back from now to ingest (default: per source)")
     p.add_argument(

@@ -10,6 +10,7 @@
   --predicted: #1d4ed8;
   --danger-bg: #fef2f2;
   --danger: #b91c1c;
+  --live: #dc2626;
   font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -27,6 +28,7 @@
     --predicted: #93b4ff;
     --danger-bg: #2a1215;
     --danger: #fca5a5;
+    --live: #f87171;
   }
 }
 
@@ -45,6 +47,47 @@ body {
   padding: 24px 16px 48px;
   display: grid;
   gap: 16px;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: flex-end;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+button.tab {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+button.tab.active {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--live);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 25%, transparent);
 }
 
 header h1 {
