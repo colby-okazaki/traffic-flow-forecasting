@@ -1,3 +1,7 @@
+/** What a model forecasts: traffic flow or average speed. */
+export type Target = "flow" | "speed";
+export const UNITS: Record<Target, string> = { flow: "veh/h", speed: "mph" };
+
 export interface Sensor {
   id: string;
   name: string;
@@ -25,16 +29,35 @@ export interface ErrorMetrics {
   mape: number | null;
 }
 
+/** The newest forecast run: target times are `issuedFrom` plus each horizon. */
+export interface UpcomingForecast {
+  issuedFrom: string;
+  points: { time: string; horizonMinutes: number; predicted: number }[];
+}
+
 export interface Comparison {
   horizonMinutes: number;
   model: string;
+  target: Target;
   metrics: ErrorMetrics;
   points: ComparisonPoint[];
+  upcoming: UpcomingForecast | null;
+}
+
+/** How often a speed model got the congestion level right (see services/ml/app/congestion.py). */
+export interface LevelScores {
+  n: number;
+  accuracy: number | null;
+  slowdowns: number;
+  slowdown_recall: number | null;
+  slowdown_precision: number | null;
 }
 
 /** Walk-forward scores recorded by `python -m app.train`. */
 export interface WalkForward {
   evaluation: "walk-forward";
+  target?: Target;
+  units?: string;
   fold_days: number;
   folds: { test_from: string; test_to: string; train_rows: number; test_rows: number; trees: number }[];
   /** Horizon in minutes -> model name -> scores, all on the same test forecasts. */
@@ -43,10 +66,13 @@ export interface WalkForward {
   sensors?: number;
   /** Newest target time in the data the published model was trained on. */
   data_to?: string;
+  /** Speed models only: horizon in minutes -> model name -> congestion level scores (percentages). */
+  congestion?: Record<string, Record<string, LevelScores>>;
 }
 
 export interface ModelSummary {
   name: string;
+  target: Target;
   version: string;
   algorithm: string;
   trainedAt: string;
@@ -150,6 +176,20 @@ export interface Traffic {
   sensors: SensorTraffic[];
 }
 
+export interface OutlookPoint {
+  time: string;
+  value: number;
+  samples: number;
+  basis: "weekday" | "any day";
+}
+
+export interface Outlook {
+  target: Target;
+  timeZone: string;
+  typicalDays: number;
+  points: OutlookPoint[];
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -160,7 +200,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body.data as T;
 }
 
+export interface Health {
+  status: "ok" | "degraded";
+  db: string;
+  redis: string;
+  ml: string;
+}
+
 export const api = {
+  health: async (): Promise<Health> => (await fetch("/health")).json(),
   sensors: () => request<Sensor[]>("/api/sensors"),
   feeds: (hours = 24) => request<FeedStatus[]>(`/api/ingestion-runs/summary?hours=${hours}`),
   models: () => request<ModelSummary[]>("/api/models"),
@@ -170,18 +218,21 @@ export const api = {
     request<Traffic>(
       `/api/traffic?source=${encodeURIComponent(source)}&model=${encodeURIComponent(model)}${at ? `&at=${encodeURIComponent(at)}` : ""}`,
     ),
-  comparison: (id: string, hours: number, horizon: number, model: string) =>
+  outlook: (id: string, target: Target, pastHours: number, hours: number) =>
+    request<Outlook>(`/api/sensors/${encodeURIComponent(id)}/outlook?target=${target}&pastHours=${pastHours}&hours=${hours}`),
+  comparison: (id: string, hours: number, horizon: number, model: string, target: Target) =>
     request<Comparison>(
-      `/api/sensors/${encodeURIComponent(id)}/comparison?hours=${hours}&horizon=${horizon}&model=${encodeURIComponent(model)}`,
+      `/api/sensors/${encodeURIComponent(id)}/comparison?hours=${hours}&horizon=${horizon}` +
+        `&model=${encodeURIComponent(model)}&target=${target}`,
     ),
-  forecast: (id: string, horizonsMinutes: number[], model: string) =>
+  forecast: (id: string, horizonsMinutes: number[], model: string, target: Target) =>
     request<{ saved: number }>(`/api/sensors/${encodeURIComponent(id)}/forecast`, {
       method: "POST",
-      body: JSON.stringify({ horizonsMinutes, model }),
+      body: JSON.stringify({ horizonsMinutes, model, target }),
     }),
-  backfill: (id: string, hours: number, horizonsMinutes: number[], model: string) =>
+  backfill: (id: string, hours: number, horizonsMinutes: number[], model: string, target: Target) =>
     request<{ saved: number; cutoffs: number }>(`/api/sensors/${encodeURIComponent(id)}/backfill`, {
       method: "POST",
-      body: JSON.stringify({ hours, horizonsMinutes, model }),
+      body: JSON.stringify({ hours, horizonsMinutes, model, target }),
     }),
 };

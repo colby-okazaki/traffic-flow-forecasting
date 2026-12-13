@@ -12,6 +12,7 @@ const scores = (xgboost: number, baseline: number, persistence: number) => ({
 
 const trained: ModelSummary = {
   name: "xgboost",
+  target: "flow",
   version: "2026-12-07T10-00-00",
   algorithm: "xgboost",
   trainedAt: "2026-12-07T10:00:00.000Z",
@@ -48,30 +49,55 @@ describe("model scores", () => {
     expect(html).toContain("Version 2026-12-07T10-00-00");
   });
 
+  it("shows speed errors in mph with how well each model called the congestion level", () => {
+    const level = (accuracy: number, recall: number) => ({
+      n: 100,
+      accuracy,
+      slowdowns: 20,
+      slowdown_recall: recall,
+      slowdown_precision: 80,
+    });
+    const speed: ModelSummary = {
+      ...trained,
+      target: "speed",
+      metrics: {
+        ...trained.metrics,
+        horizons: { "15": scores(1.4, 2.4, 1.4) },
+        congestion: { "15": { xgboost: level(93.5, 71), baseline: level(88, 40), persistence: level(93, 75) } },
+      },
+    };
+    const html = renderToStaticMarkup(<ModelScoresPanel model={speed} />);
+    expect(html).toContain("Model accuracy: speed");
+    expect(html).toContain("Mean absolute error in miles per hour");
+    expect(html).toContain("93.5% right");
+    expect(html).toContain("75% of slowdowns");
+    expect(renderToStaticMarkup(<ModelScoresPanel model={trained} />)).not.toContain("Congestion level");
+  });
+
   it("renders nothing for a model without recorded scores", () => {
     const baseline = { ...trained, name: "baseline", metrics: {} };
     expect(renderToStaticMarkup(<ModelScoresPanel model={baseline} />)).toBe("");
   });
 
   it("flags chart windows that overlap the model's training data", () => {
-    const model = { ...trained, metrics: { ...trained.metrics, sources: ["webtris"], data_to: "2026-06-29T23:45:00+00:00" } };
+    const model = { ...trained, metrics: { ...trained.metrics, sources: ["pems"], data_to: "2026-06-29T23:45:00+00:00" } };
     const sensor = {
-      id: "w",
-      name: "M1",
-      road: "M1",
+      id: "pems-717046",
+      name: "I-405 Northbound: Wilshire Blvd",
+      road: "I-405",
       direction: "N",
       latitude: 0,
       longitude: 0,
       lanes: 3,
-      source: "webtris",
-      postmile: null,
+      source: "pems",
+      postmile: 31.2,
       latestReadingAt: "2026-06-29T23:45:00.000Z",
     };
     expect(trainedOnWindow(model, sensor, 24)?.toISOString()).toBe("2026-06-29T23:45:00.000Z");
     // Live data after the training period is out-of-sample.
     expect(trainedOnWindow(model, { ...sensor, latestReadingAt: "2026-12-07T12:00:00.000Z" }, 24)).toBeNull();
     // So is any sensor from a source the model was not trained on.
-    expect(trainedOnWindow(model, { ...sensor, source: "mndot" }, 24)).toBeNull();
+    expect(trainedOnWindow(model, { ...sensor, source: "synthetic" }, 24)).toBeNull();
     expect(trainedOnWindow({ ...model, metrics: {} }, sensor, 24)).toBeNull();
   });
 

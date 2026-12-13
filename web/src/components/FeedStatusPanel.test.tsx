@@ -8,14 +8,14 @@ const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 
 function feed(overrides: Partial<FeedStatus>): FeedStatus {
   return {
-    source: "mndot",
+    source: "pems",
     health: "healthy",
     problem: null,
     expectedEveryMinutes: 5,
     newestReadingAt: ago(4),
     lastRun: {
       id: 1,
-      source: "mndot",
+      source: "pems",
       startedAt: ago(2),
       finishedAt: ago(2),
       status: "succeeded",
@@ -39,7 +39,7 @@ const render = (feeds: FeedStatus[]) => renderToStaticMarkup(<FeedStatusPanel fe
 describe("FeedStatusPanel", () => {
   it("summarizes a healthy live feed", () => {
     const html = render([feed({})]);
-    expect(html).toContain("Minneapolis–St Paul (live)");
+    expect(html).toContain("Los Angeles (live)");
     expect(html).toContain("Healthy");
     expect(html).toContain("Last run 2 min ago · runs every 5 min · newest reading 4 min ago");
     expect(html).toContain("5,520");
@@ -57,18 +57,19 @@ describe("FeedStatusPanel", () => {
   });
 
   it("describes historical data by date rather than age", () => {
-    const html = render([feed({ source: "webtris", expectedEveryMinutes: 360, newestReadingAt: "2026-08-31T23:45:00Z" })]);
-    expect(html).toContain("London (historical)");
+    const html = render([feed({ source: "synthetic", expectedEveryMinutes: 360, newestReadingAt: "2026-08-31T23:45:00Z" })]);
+    expect(html).toContain("Synthetic (Los Angeles)");
     expect(html).toContain("runs every 6 h");
     expect(html).toMatch(/data through [^·<]*2026/);
     expect(html).not.toContain("newest reading");
   });
 
-  it("lists feeds in region-tab order, unknown sources last", () => {
-    const html = render([feed({ source: "zeta" }), feed({ source: "synthetic" }), feed({ source: "webtris" }), feed({ source: "mndot" })]);
-    const order = ["Minneapolis–St Paul", "London", "Synthetic", "zeta"].map((label) => html.indexOf(label));
+  it("lists feeds in region-tab order, unknown sources last, and hides synthetic data next to real feeds", () => {
+    const html = render([feed({ source: "zeta" }), feed({ source: "synthetic" }), feed({ source: "pems" })]);
+    const order = ["Los Angeles (live)", "zeta"].map((label) => html.indexOf(label));
     expect(order.every((pos) => pos >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(html).not.toContain("Synthetic");
   });
 
   it("says so when nothing has run yet", () => {
