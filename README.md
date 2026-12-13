@@ -136,6 +136,8 @@ The poller keeps every file it downloads in `data/raw/pems/d7`. To rebuild the d
 docker compose run --rm ingest-live --load-dir /data/pems --once
 ```
 
+To keep collecting while your computer is off, a scheduled GitHub Actions job can store readings in a free hosted database, and one command copies them down for training. See [docs/COLLECTING.md](docs/COLLECTING.md).
+
 The map draws each freeway along its real shape, from `web/public/roads/pems.json`. That file is built once from the station list by routing between neighbouring stations over OpenStreetMap roads with the public OSRM server (about two minutes; rebuild it when stations change):
 
 ```bash
@@ -171,7 +173,7 @@ Schema changes go in a new numbered file in `db/migrations/`; see [db/README.md]
 
 ## Model results
 
-None yet for Los Angeles. The PeMS feed has no public archive, so history starts when the poller does, and a fair walk-forward test needs about four weeks of it. [docs/RESULTS.md](docs/RESULTS.md) describes the evaluation and will hold the measured results, with their date, once that data exists.
+None yet for Los Angeles. History starts when the poller does (older days have to be downloaded by hand), and a fair walk-forward test needs about four weeks of it. [docs/RESULTS.md](docs/RESULTS.md) describes the evaluation and will hold the measured results, with their date, once that data exists.
 
 ## API
 

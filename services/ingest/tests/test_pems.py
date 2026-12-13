@@ -168,3 +168,17 @@ def test_poller_still_stores_readings_when_the_raw_copy_cannot_be_written(tmp_pa
     out = capsys.readouterr()
     assert "could not keep a copy" in out.err
     assert "1 readings" in out.out
+
+
+def test_a_failed_single_poll_is_reported_to_whatever_started_it(monkeypatch, capsys):
+    from ingest import live
+
+    def unreachable(url: str) -> bytes:
+        raise OSError("feed unreachable")
+
+    monkeypatch.setattr(live, "PemsFeed", lambda: PemsFeed(http_get=unreachable, sleep=lambda s: None))
+    assert live.run(live.parse_args(["--once", "--dry-run"])) == 1
+    assert "poll failed" in capsys.readouterr().err
+
+    monkeypatch.setattr(live, "PemsFeed", lambda: PemsFeed(http_get=FakeHttp(dict([file_at(45)])), sleep=lambda s: None))
+    assert live.run(live.parse_args(["--once", "--dry-run"])) == 0

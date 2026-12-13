@@ -4,9 +4,10 @@
     python -m ingest.live --raw-dir data/raw/pems  # also keep each file as downloaded
     python -m ingest.live --load-dir data/raw/pems --once   # load saved files, then exit
     python -m ingest.live --dry-run --once         # print what would be stored
+    python -m ingest.live --once --readings-only   # what models learn from, without the map's estimates
 
-The feed keeps only the last ~35 minutes of files, and there is no public archive, so history
-exists only from when polling started. Each poll downloads every published file not yet stored,
+The feed keeps only the last ~35 minutes of files. Older days have to be downloaded by hand from the
+PeMS Clearinghouse (see ingest.clearinghouse). Each poll downloads every published file not yet stored,
 so an outage shorter than ~35 minutes loses nothing. Each file is one run in the ingestion audit log.
 """
 
@@ -41,13 +42,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--raw-dir", type=Path, default=os.environ.get("RAW_DIR"), help="keep a copy of every downloaded file here")
     p.add_argument("--load-dir", type=Path, help="load saved 5minagg_*.txt files from this directory before polling")
     p.add_argument("--once", action="store_true", help="exit after loading saved files and one poll")
+    p.add_argument("--readings-only", action="store_true", help="do not store Caltrans' estimates, which only fill in the map")
     p.add_argument("--dry-run", action="store_true", help="print readings instead of writing them")
     p.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
     return p.parse_args(argv)
 
 
 class LiveIngester:
-    def __init__(self, feed: PemsFeed, conn=None, raw_dir: Path | None = None, estimate_hours: int = 28 * 24) -> None:
+    def __init__(
+        self, feed: PemsFeed, conn=None, raw_dir: Path | None = None, estimate_hours: int = 28 * 24, readings_only: bool = False
+    ) -> None:
         self.feed = feed
         self.conn = conn
         self.raw_dir = raw_dir
@@ -58,6 +62,8 @@ class LiveIngester:
         self.estimates_refreshed_at: datetime | None = None
         # How long Caltrans' estimates are kept; a small free database keeps only the last day.
         self.estimate_hours = estimate_hours
+        # Estimates are about ten times as many rows as readings, and models never use them.
+        self.readings_only = readings_only
 
     def refresh_sensors(self, now: datetime) -> None:
         self.sensors = self.feed.sensors()
@@ -101,7 +107,7 @@ class LiveIngester:
         return len(new)
 
     def refresh_estimates(self, now: datetime, force: bool = False) -> None:
-        if self.conn is None:
+        if self.conn is None or self.readings_only:
             return
         if not force and self.estimates_refreshed_at is not None and now - self.estimates_refreshed_at < ESTIMATE_REFRESH:
             return
@@ -138,7 +144,7 @@ class LiveIngester:
         tracked = {s.id for s in self.sensors}
         file = parse_five_minute(text)
         readings, skipped = to_readings(file, tracked)
-        estimates = to_estimates(file, tracked)
+        estimates = [] if self.readings_only else to_estimates(file, tracked)
         report = validate_readings(readings, known_sensors=tracked, lanes={s.id: s.lanes for s in self.sensors})
         reasons = dict(skipped + report.rejected)
         rejected = sum(reasons.values())
@@ -176,7 +182,8 @@ def run(args: argparse.Namespace) -> int:
 
         conn = psycopg.connect(args.database_url)
 
-    ingester = LiveIngester(PemsFeed(), conn, args.raw_dir, int(os.environ.get("RETAIN_ESTIMATES_HOURS") or 28 * 24))
+    estimate_hours = int(os.environ.get("RETAIN_ESTIMATES_HOURS") or 28 * 24)
+    ingester = LiveIngester(PemsFeed(), conn, args.raw_dir, estimate_hours, args.readings_only)
     if args.load_dir:
         loaded = ingester.load_dir(args.load_dir, datetime.now(timezone.utc))
         print(f"[{SOURCE}] loaded {loaded} saved files from {args.load_dir}", flush=True)
@@ -186,6 +193,8 @@ def run(args: argparse.Namespace) -> int:
             ingester.poll_once(datetime.now(timezone.utc))
         except Exception as exc:  # noqa: BLE001 - keep polling through feed or database hiccups
             print(f"[{SOURCE}] poll failed: {exc}", file=sys.stderr, flush=True)
+            if args.once:
+                return 1  # so a scheduled job shows up as failed
             if conn is not None:
                 if conn.closed:
                     import psycopg
