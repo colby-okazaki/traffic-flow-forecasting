@@ -1,6 +1,6 @@
 import type { FeedStatus } from "../api";
 import { formatReasons, interval, timeAgo } from "../format";
-import { REGION_ORDER, regionFor } from "../regions";
+import { REGION_ORDER, regionFor, shownSources } from "../regions";
 
 const HEALTH_LABEL: Record<FeedStatus["health"], string> = {
   healthy: "Healthy",
@@ -15,7 +15,9 @@ function byRegionOrder(a: FeedStatus, b: FeedStatus) {
 }
 
 /** One card per data feed: is ingestion running, what it stored and what it rejected. */
-export function FeedStatusPanel({ feeds, hours, now }: { feeds: FeedStatus[]; hours: number; now: number }) {
+export function FeedStatusPanel({ feeds: all, hours, now }: { feeds: FeedStatus[]; hours: number; now: number }) {
+  const shown = new Set(shownSources(all.map((f) => f.source)));
+  const feeds = all.filter((f) => shown.has(f.source));
   return (
     <section className="panel" aria-labelledby="feeds-heading">
       <h2 id="feeds-heading">Data feeds</h2>

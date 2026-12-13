@@ -1,4 +1,4 @@
-import type { ModelSummary, Sensor } from "./api";
+import type { LevelScores, ModelSummary, Sensor } from "./api";
 
 const LABELS: Record<string, string> = {
   xgboost: "XGBoost",
@@ -58,4 +58,19 @@ export function scoreRows(model: ModelSummary): ScoreRow[] {
         improvement: ours !== null && best !== null ? Math.round((1 - ours / best) * 1000) / 10 : null,
       };
     });
+}
+
+export interface LevelRow {
+  horizon: number;
+  /** Model name -> congestion level scores, for the models scored at this horizon. */
+  scores: Record<string, LevelScores>;
+}
+
+/** A speed model's congestion level scores, one row per horizon, shortest first; empty for flow models. */
+export function levelRows(model: ModelSummary): LevelRow[] {
+  const byHorizon = model.metrics.congestion ?? {};
+  return Object.keys(byHorizon)
+    .map(Number)
+    .sort((a, b) => a - b)
+    .map((h) => ({ horizon: h, scores: byHorizon[String(h)] }));
 }

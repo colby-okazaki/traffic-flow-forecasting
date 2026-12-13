@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { seriesWithGaps } from "./ForecastChart";
+import { seriesWithGaps, timeTicks } from "./ForecastChart";
 
 const t = (minutes: number) => new Date(Date.UTC(2026, 11, 4, 12, minutes)).toISOString();
 const ms = (minutes: number) => Date.UTC(2026, 11, 4, 12, minutes);
@@ -34,5 +34,27 @@ describe("seriesWithGaps", () => {
 
   it("returns nothing for an empty series", () => {
     expect(seriesWithGaps([], "actual")).toEqual([]);
+  });
+});
+
+describe("timeTicks", () => {
+  it("puts about eight ticks on whole local hours", () => {
+    // 6 a.m. to 6 p.m. in Los Angeles (UTC-8 in December): two-hourly ticks from 6 a.m.
+    const start = Date.parse("2026-12-07T14:00:00Z");
+    const end = Date.parse("2026-12-08T02:00:00Z");
+    const ticks = timeTicks(start, end, "America/Los_Angeles");
+    expect(ticks).toHaveLength(7);
+    expect(new Date(ticks[0]).toISOString()).toBe("2026-12-07T14:00:00.000Z");
+    expect(ticks[1] - ticks[0]).toBe(2 * 3600_000);
+  });
+
+  it("aligns long windows to local noon and midnight", () => {
+    const start = Date.parse("2026-12-07T09:30:00Z"); // 1:30 a.m. Pacific
+    const end = start + 3 * 24 * 3600_000;
+    const ticks = timeTicks(start, end, "America/Los_Angeles");
+    expect(ticks.length).toBeLessThanOrEqual(8);
+    // Twelve-hourly: noon, then midnight Pacific.
+    expect(new Date(ticks[0]).toISOString()).toBe("2026-12-07T20:00:00.000Z");
+    expect(new Date(ticks[1]).toISOString()).toBe("2026-12-08T08:00:00.000Z");
   });
 });
