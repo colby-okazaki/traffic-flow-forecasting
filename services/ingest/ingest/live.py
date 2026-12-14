@@ -5,6 +5,7 @@
     python -m ingest.live --load-dir data/raw/pems --once   # load saved files, then exit
     python -m ingest.live --dry-run --once         # print what would be stored
     python -m ingest.live --once --readings-only   # what models learn from, without the map's estimates
+    python -m ingest.live --poll 15m --run-for 345m --readings-only   # collect for hours, then exit
 
 The feed keeps only the last ~35 minutes of files. Older days have to be downloaded by hand from the
 PeMS Clearinghouse (see ingest.clearinghouse). Each poll downloads every published file not yet stored,
@@ -28,6 +29,9 @@ from .validate import validate_readings
 SENSOR_REFRESH = timedelta(hours=24)
 # How often old estimates are dropped and estimated free-flow speeds recomputed.
 ESTIMATE_REFRESH = timedelta(hours=1)
+# With polls at least this far apart the database connection is closed in between, so that a hosted
+# database can suspend. After a failed poll the next one also comes no later than this.
+LONG_WAIT = timedelta(minutes=5)
 
 
 def parse_duration_seconds(text: str) -> timedelta:
@@ -42,6 +46,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--raw-dir", type=Path, default=os.environ.get("RAW_DIR"), help="keep a copy of every downloaded file here")
     p.add_argument("--load-dir", type=Path, help="load saved 5minagg_*.txt files from this directory before polling")
     p.add_argument("--once", action="store_true", help="exit after loading saved files and one poll")
+    p.add_argument("--run-for", type=parse_duration_seconds, help="exit after polling for this long, e.g. 345m (default: never)")
     p.add_argument("--readings-only", action="store_true", help="do not store Caltrans' estimates, which only fill in the map")
     p.add_argument("--dry-run", action="store_true", help="print readings instead of writing them")
     p.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
@@ -67,7 +72,6 @@ class LiveIngester:
 
     def refresh_sensors(self, now: datetime) -> None:
         self.sensors = self.feed.sensors()
-        self.sensors_loaded_at = now
         print(f"[{SOURCE}] tracking {len(self.sensors)} stations", flush=True)
         if self.conn is not None:
             from . import db
@@ -75,6 +79,7 @@ class LiveIngester:
             db.upsert_sensors(self.conn, self.sensors)
             self.conn.commit()
             self.stored_through = db.latest_reading_time(self.conn, SOURCE)
+        self.sensors_loaded_at = now  # last, so that a database error above is retried on the next poll
 
     def _ensure_sensors(self, now: datetime) -> None:
         if self.sensors_loaded_at is None or now - self.sensors_loaded_at >= SENSOR_REFRESH:
@@ -188,23 +193,23 @@ def run(args: argparse.Namespace) -> int:
         loaded = ingester.load_dir(args.load_dir, datetime.now(timezone.utc))
         print(f"[{SOURCE}] loaded {loaded} saved files from {args.load_dir}", flush=True)
     print(f"[{SOURCE}] polling every {args.poll.total_seconds():.0f}s", flush=True)
+    deadline = None if args.run_for is None else time.monotonic() + args.run_for.total_seconds()
     while True:
+        wait = args.poll
         try:
+            if conn is not None and conn.closed:
+                conn = ingester.conn = psycopg.connect(args.database_url)
             ingester.poll_once(datetime.now(timezone.utc))
+            failed = False
         except Exception as exc:  # noqa: BLE001 - keep polling through feed or database hiccups
             print(f"[{SOURCE}] poll failed: {exc}", file=sys.stderr, flush=True)
-            if args.once:
-                return 1  # so a scheduled job shows up as failed
-            if conn is not None:
-                if conn.closed:
-                    import psycopg
-
-                    conn = ingester.conn = psycopg.connect(args.database_url)
-                else:
-                    conn.rollback()  # clear any aborted transaction before the next poll
-        if args.once:
-            return 0
-        time.sleep(args.poll.total_seconds())
+            failed = True
+            wait = min(args.poll, LONG_WAIT)
+        if conn is not None and (failed or args.poll >= LONG_WAIT):
+            conn.close()  # the next poll opens a new one
+        if args.once or (deadline is not None and time.monotonic() + wait.total_seconds() > deadline):
+            return 1 if failed else 0  # so a scheduled job shows up as failed
+        time.sleep(wait.total_seconds())
 
 
 def main() -> None:

@@ -3,9 +3,9 @@ name: Collect readings
 # Stores new PeMS readings in a hosted Postgres database every 15 minutes, so training history keeps
 # growing without a computer left on. Setup: docs/COLLECTING.md.
 #
-# The feed keeps about 35 minutes of files and every run stores all it is missing, so a run that starts
-# late, or one that fails, usually loses nothing. Runs only when the repository variable
-# COLLECT_READINGS is "true".
+# GitHub skips many scheduled starts, and the feed keeps only about 35 minutes of files. So each run
+# keeps collecting for almost six hours, the longest a job may take. A start that comes during a run
+# waits and takes over when it ends. Runs only when the repository variable COLLECT_READINGS is "true".
 
 on:
   schedule:
@@ -23,7 +23,7 @@ jobs:
   collect:
     if: vars.COLLECT_READINGS == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 358
     env:
       DATABASE_URL: ${{ secrets.READINGS_DATABASE_URL }}
     steps:
@@ -46,10 +46,6 @@ jobs:
           docker run --rm --network host -e DATABASE_URL -v "$PWD/db/migrations:/db/migrations:ro" \
             ghcr.io/amacneil/dbmate:2.38.1 --migrations-dir /db/migrations --no-dump-schema migrate
 
-      - name: Store new readings
-        working-directory: services/ingest
-        run: python -m ingest.live --once --readings-only
-
       # About 9 MB a day with indexes, so 75 days (about 700 MB) fit a 1 GB free plan.
       - name: Drop the oldest readings
         working-directory: services/ingest
@@ -57,3 +53,8 @@ jobs:
           RETAIN_READINGS_DAYS: ${{ vars.RETAIN_READINGS_DAYS || '75' }}
           RETAIN_RUNS_DAYS: "30"
         run: python -m ingest.prune
+
+      # Polls every 15 minutes, so the database can suspend in between and stays within its free hours.
+      - name: Store new readings for almost six hours
+        working-directory: services/ingest
+        run: python -m ingest.live --poll 15m --run-for 345m --readings-only

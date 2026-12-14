@@ -182,3 +182,55 @@ def test_a_failed_single_poll_is_reported_to_whatever_started_it(monkeypatch, ca
 
     monkeypatch.setattr(live, "PemsFeed", lambda: PemsFeed(http_get=FakeHttp(dict([file_at(45)])), sleep=lambda s: None))
     assert live.run(live.parse_args(["--once", "--dry-run"])) == 0
+
+
+class FakeClock:
+    """Stands in for the time module: sleeping moves the clock and records how long."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_a_timed_run_polls_until_its_time_is_up(monkeypatch):
+    from ingest import live
+
+    clock, http = FakeClock(), FakeHttp(dict([file_at(45)]))
+    monkeypatch.setattr(live, "time", clock)
+    monkeypatch.setattr(live, "PemsFeed", lambda: PemsFeed(http_get=http, sleep=lambda s: None))
+    assert live.run(live.parse_args(["--poll", "15m", "--run-for", "345m", "--dry-run"])) == 0
+    assert sum(u.endswith("/5min/") for u in http.urls) == 24  # at 0, 15, ... 345 minutes
+    assert clock.now == 345 * 60
+
+
+def test_a_timed_run_retries_sooner_after_a_failure_and_reports_a_failed_ending(monkeypatch, capsys):
+    from ingest import live
+
+    clock, working = FakeClock(), FakeHttp(dict([file_at(45)]))
+
+    def feed(down_from: float, down_until: float):
+        def get(url: str) -> bytes:
+            if down_from <= clock.now < down_until:
+                raise OSError("feed unreachable")
+            return working(url)
+
+        return lambda: PemsFeed(http_get=get, sleep=lambda s: None)
+
+    monkeypatch.setattr(live, "time", clock)
+    args = live.parse_args(["--poll", "15m", "--run-for", "40m", "--dry-run"])
+
+    monkeypatch.setattr(live, "PemsFeed", feed(0, 8 * 60))
+    assert live.run(args) == 0
+    assert clock.sleeps == [300, 300, 900, 900]
+    assert capsys.readouterr().err.count("poll failed") == 2
+
+    clock.now = 0.0
+    monkeypatch.setattr(live, "PemsFeed", feed(10 * 60, 10**9))
+    assert live.run(args) == 1

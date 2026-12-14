@@ -28,13 +28,16 @@ use them up.
    `READINGS_DATABASE_URL` with the connection string, and a **variable** named `COLLECT_READINGS` set to
    `true`.
 4. Open **Actions → Collect readings → Run workflow** for the first run, which also creates the tables.
-   After that it runs on its own. Set `COLLECT_READINGS` to anything else to pause it.
+   After that it runs on its own. To stop it, set `COLLECT_READINGS` to anything else
+   and cancel the current run.
 
 Things to know:
 
-- Scheduled runs can start late when GitHub is busy. Each run stores everything the feed still has, so
-  only gaps of more than about 35 minutes between runs lose readings. Past days can be filled in from the
-  PeMS Clearinghouse (see the [README](../README.md)).
+- GitHub starts scheduled runs late and skips many of them, so each run keeps collecting for almost six
+  hours. A start that comes during a run waits, then takes over when that run ends; newer starts replace
+  the one waiting, and the replaced ones are listed as cancelled. Readings are lost only when nothing
+  runs for more than about 35 minutes. To cover a gap right away, use **Run workflow**. Past days
+  can be filled in from the PeMS Clearinghouse (see the [README](../README.md)).
 - GitHub switches off scheduled workflows in a public repository after 60 days without activity. Turn it
   back on from the workflow's page under **Actions**.
 - Readings are kept for 75 days. Set the variable `RETAIN_READINGS_DAYS` to change that.
