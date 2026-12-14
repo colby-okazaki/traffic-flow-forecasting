@@ -26,10 +26,11 @@ interface Props {
   timeZone: string;
   region: string;
   outlook: OutlookEntry[];
-  attribution?: string;
+  /** Shown under the page, e.g. that the data is generated rather than real. */
+  notice?: string;
 }
 
-export function MapPage({ sensors, traffic, newest, offset, centerDays, onTimeChange, loading, error, timeZone, region, outlook, attribution }: Props) {
+export function MapPage({ sensors, traffic, newest, offset, centerDays, onTimeChange, loading, error, timeZone, region, outlook, notice }: Props) {
   const mapRef = useRef<HTMLDivElement>(null);
   const byId = useMemo(() => new Map(sensors.map((s) => [s.id, s])), [sensors]);
   const freeways = useMemo(() => new Set(sensors.map((s) => s.road).filter(Boolean)).size, [sensors]);
@@ -42,10 +43,6 @@ export function MapPage({ sensors, traffic, newest, offset, centerDays, onTimeCh
         <div>
           <p className="eyebrow">Los Angeles County{freeways ? ` · ${freeways} freeways` : ""}</p>
           <h1>Freeway traffic now and ahead</h1>
-          <p className="lede">
-            Live speeds from {sensors.length ? sensors.length.toLocaleString() : "every"} Caltrans stations, refreshed every 5
-            minutes, with a forecast for the next hour and typical traffic for later.
-          </p>
         </div>
       </section>
 
@@ -100,23 +97,7 @@ export function MapPage({ sensors, traffic, newest, offset, centerDays, onTimeCh
         }}
       />
 
-      <section className="card">
-        <div className="feature-grid">
-          <Feature title="Measured every 5 minutes" icon="pulse">
-            Speeds come from Caltrans loop detectors in the pavement. Where a detector is down, the map fills in
-            from the nearest ones measuring, or else from Caltrans&apos; own estimate, marked as such.
-          </Feature>
-          <Feature title="Forecast an hour ahead" icon="trend">
-            Each new reading gets a fresh forecast 15, 30 and 60 minutes out. Beyond that, the map shows the usual speed for that
-            weekday and time.
-          </Feature>
-          <Feature title="Checked against what happened" icon="check">
-            Every forecast is kept and compared with the speed actually measured. <a href="#/accuracy">See how accurate it is</a>.
-          </Feature>
-        </div>
-      </section>
-
-      {attribution && <p className="muted attribution">{attribution}</p>}
+      {notice && <p className="muted attribution">{notice}</p>}
     </main>
   );
 }
@@ -161,7 +142,6 @@ function Conditions({ traffic, when }: { traffic: Traffic | null; when: string |
 
 function Slowest({ traffic, sensors, when }: { traffic: Traffic | null; sensors: Map<string, Sensor>; when: string | null }) {
   const rows = slowest(traffic?.sensors ?? [], 9);
-  const t = traffic?.thresholds;
   return (
     <section className="card">
       <div className="card-head" style={{ marginBottom: 8 }}>
@@ -174,14 +154,6 @@ function Slowest({ traffic, sensors, when }: { traffic: Traffic | null; sensors:
         <p className="muted">{traffic ? "Nothing slower than usual right now." : "Loading…"}</p>
       ) : (
         <StretchList rows={rows.map((r) => ({ sensorId: r.sensorId, sensor: sensors.get(r.sensorId), traffic: r }))} />
-      )}
-      {t && (
-        <p className="legend-note">
-          Free-flow speed is each detector&apos;s {t.freeFlowPercentile}th-percentile speed, or {t.referenceFreeFlowMph} mph until
-          it has {t.minFreeFlowDays} days of history. Where a detector is not reporting, the map uses
-          the nearest measuring detectors within 2 miles on the same road; beyond that it shows Caltrans&apos; estimate, drawn faded and
-          marked <span className="est-tag">est.</span>
-        </p>
       )}
     </section>
   );
@@ -208,10 +180,6 @@ function NetworkOutlook({
       <div className="card-head">
         <div>
           <h2 id="outlook-heading">Network outlook</h2>
-          <p className="muted">
-            How much of the network is moving freely, now and ahead. The next hour is the model&apos;s forecast; later times are
-            typical traffic for that weekday and time. Pick one to see it on the map.
-          </p>
         </div>
       </div>
       <div className="tiles">
@@ -251,25 +219,5 @@ function NetworkOutlook({
         })}
       </div>
     </section>
-  );
-}
-
-const ICONS: Record<string, string> = {
-  pulse: "M3 12h4l3-8 4 16 3-8h4",
-  trend: "M3 17l6-6 4 4 8-8M15 7h6v6",
-  check: "M20 6 9 17l-5-5",
-};
-
-function Feature({ title, icon, children }: { title: string; icon: string; children: React.ReactNode }) {
-  return (
-    <div className="feature">
-      <span className="feature-icon" aria-hidden>
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-          <path d={ICONS[icon]} />
-        </svg>
-      </span>
-      <h3>{title}</h3>
-      <p>{children}</p>
-    </div>
   );
 }

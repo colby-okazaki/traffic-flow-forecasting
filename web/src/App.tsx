@@ -212,7 +212,7 @@ export default function App() {
           timeZone={timeZone}
           region={source ?? ""}
           outlook={outlookEntries}
-          attribution={region.attribution}
+          notice={region.devOnly ? region.attribution : undefined}
         />
       )}
       {route.page === "station" && (
