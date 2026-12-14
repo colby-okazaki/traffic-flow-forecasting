@@ -33,11 +33,15 @@ use them up.
 
 Things to know:
 
-- GitHub starts scheduled runs late and skips many of them, so each run keeps collecting for almost six
-  hours. A start that comes during a run waits, then takes over when that run ends; newer starts replace
-  the one waiting, and the replaced ones are listed as cancelled. Readings are lost only when nothing
-  runs for more than about 35 minutes. To cover a gap right away, use **Run workflow**. Past days
-  can be filled in from the PeMS Clearinghouse (see the [README](../README.md)).
+- GitHub starts scheduled runs late and skips most of them, so each run collects for almost six hours and
+  then starts the next one. After a failed run the schedule starts it again, which can take hours; to
+  cover the gap right away, use **Run workflow**. Readings are lost only when nothing runs for more than
+  about 35 minutes. Past days can be filled in from the PeMS Clearinghouse (see the
+  [README](../README.md)).
+- Only one run collects at a time. A start that comes meanwhile waits, newer starts replace the one
+  waiting, and the replaced ones are listed as cancelled.
+- Only the short job that starts the next run may start workflows. The collecting job can just read the
+  repository.
 - GitHub switches off scheduled workflows in a public repository after 60 days without activity. Turn it
   back on from the workflow's page under **Actions**.
 - Readings are kept for 75 days. Set the variable `RETAIN_READINGS_DAYS` to change that.
