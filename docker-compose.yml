@@ -69,8 +69,8 @@ services:
         condition: service_started
 
   # Live data: stores every 5-minute file Caltrans PeMS publishes for Los Angeles County freeways.
-  # The feed keeps only the last ~35 minutes and has no public archive, so history exists only from when
-  # this started. A copy of every file is kept in ./data/raw/pems/d7, so the database can be rebuilt with:
+  # The feed keeps only the last ~35 minutes, so history builds up from when this started (older days can be
+  # loaded with ingest.clearinghouse). A copy of every file is kept in ./data/raw/pems/d7, so the database can be rebuilt with:
   #   docker compose run --rm ingest-live --load-dir /data/pems --once
   ingest-live:
     build: ./services/ingest
