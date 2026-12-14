@@ -118,6 +118,40 @@ def test_readings_only_stores_no_estimates(conn):
     assert conn.execute("SELECT count(*) FROM estimates").fetchone()[0] == 0
 
 
+def test_a_timed_run_survives_losing_the_database(conn, monkeypatch, capsys):
+    """Between distant polls the connection is closed. A database that cannot be reached is tried again."""
+    import psycopg
+
+    from ingest import live
+    from ingest.sources.pems import PemsFeed
+    from test_pems import FakeClock, FakeHttp, file_at
+
+    clock, files = FakeClock(), dict([file_at(45)])
+    connect, opened = psycopg.connect, []
+
+    def flaky_connect(url):
+        if 10 * 60 < clock.now < 18 * 60:  # down for the second poll
+            raise psycopg.OperationalError("database unreachable")
+        opened.append(connect(url))
+        return opened[-1]
+
+    sleep = clock.sleep
+
+    def sleep_while_disconnected(seconds):
+        assert all(c.closed for c in opened)
+        files.update([file_at(50)])
+        sleep(seconds)
+
+    clock.sleep = sleep_while_disconnected
+    monkeypatch.setattr(psycopg, "connect", flaky_connect)
+    monkeypatch.setattr(live, "time", clock)
+    monkeypatch.setattr(live, "PemsFeed", lambda: PemsFeed(http_get=FakeHttp(files), sleep=lambda s: None))
+    args = ["--poll", "15m", "--run-for", "30m", "--readings-only", "--database-url", DATABASE_URL]
+    assert live.run(live.parse_args(args)) == 0
+    assert "database unreachable" in capsys.readouterr().err
+    assert conn.execute("SELECT count(DISTINCT observed_at) FROM readings").fetchone() == (2,)
+
+
 def test_unchanged_sensors_are_not_rewritten(conn):
     from ingest import db
 
