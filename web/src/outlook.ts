@@ -1,5 +1,6 @@
 import type { CongestionLevel, OutlookPoint, Sensor, SensorTraffic, UpcomingForecast } from "./api";
 import { speedRatio } from "./congestion";
+import { clockLabel, dayLabel } from "./timeline";
 
 const HOUR_MS = 3_600_000;
 /** How far from a whole hour a typical value may be to stand for that hour. */
@@ -68,6 +69,26 @@ export function forecastTiles({ now, upcoming, typical, freeFlowMph, thresholds,
     if (best) tiles.push(tile(t, best.v, "typical"));
   }
   return tiles;
+}
+
+/**
+ * Where a detector page's current speed comes from. Only a speed the detector measured itself is called
+ * measured; one filled in from its neighbours or from Caltrans' estimate says so.
+ */
+export function speedOrigin(t: SensorTraffic, timeZone: string): string {
+  const when = clockLabel(new Date(t.time), timeZone);
+  if (t.estimated) return `Caltrans estimate for ${when}, not measured here`;
+  if (t.inferred) return `From the nearest measuring detectors at ${when}, not measured here`;
+  return t.stale ? `Not measuring right now · last ${when}` : `Measured ${when}`;
+}
+
+/** When a detector last measured ("Tue, Dec 8, 11:55 PM"), if it stopped a while before the rest of the region; null while it is measuring. */
+export function stoppedSince(lastReadingAt: string | null, newestReadingAt: string | null, staleAfterMinutes: number, timeZone: string): string | null {
+  if (!lastReadingAt || !newestReadingAt) return null;
+  const last = new Date(lastReadingAt);
+  const newest = new Date(newestReadingAt);
+  if (newest.getTime() - last.getTime() <= staleAfterMinutes * 60_000) return null;
+  return `${dayLabel(last, newest, timeZone)}, ${clockLabel(last, timeZone)}`;
 }
 
 export interface NetworkSummary {
