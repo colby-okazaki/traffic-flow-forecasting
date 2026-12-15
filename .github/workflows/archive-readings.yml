@@ -1,0 +1,63 @@
+name: Archive readings
+
+# The hosted database keeps only recent weeks of readings, so once a day this saves every finished UTC day
+# that is not archived yet as a compressed file, attached to one release per month (readings-YYYY-MM).
+# A skipped or failed day is picked up by the next run. Restoring the files: docs/COLLECTING.md.
+# Runs only when the repository variable COLLECT_READINGS is "true".
+
+on:
+  schedule:
+    - cron: "37 9 * * *" # early morning in Los Angeles, well after the UTC day has ended
+  workflow_dispatch:
+
+permissions:
+  contents: write # to create the monthly releases and attach files
+
+concurrency:
+  group: archive-readings
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    if: vars.COLLECT_READINGS == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      READINGS_DATABASE_URL: ${{ secrets.READINGS_DATABASE_URL }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      OUT: ${{ runner.temp }}/archive
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/ingest/requirements.txt
+      - run: pip install -q -r services/ingest/requirements.txt
+
+      - name: List files already archived
+        run: |
+          test -n "$READINGS_DATABASE_URL" || { echo "::error::The READINGS_DATABASE_URL secret is not set"; exit 1; }
+          echo "::add-mask::$(printf '%s' "$READINGS_DATABASE_URL" | sed -E 's#^[^:]+://[^:]*:([^@]*)@.*#\1#')"
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.tag_name | startswith("readings-")) | .assets[].name' > "$RUNNER_TEMP/existing.txt"
+          echo "$(grep -c '^readings-' "$RUNNER_TEMP/existing.txt" || true) days archived so far"
+
+      - name: Export finished days
+        working-directory: services/ingest
+        run: python -m ingest.archive export --out "$OUT" --existing "$RUNNER_TEMP/existing.txt"
+
+      - name: Attach the files to the monthly releases
+        run: |
+          shopt -s nullglob
+          files=("$OUT"/readings-*.csv.gz)
+          [ ${#files[@]} -gt 0 ] || { echo "nothing new to archive"; exit 0; }
+          for month in $(printf '%s\n' "${files[@]##*/}" | cut -c10-16 | sort -u); do
+            tag="readings-$month"
+            if ! gh release view "$tag" > /dev/null 2>&1; then
+              gh release create "$tag" --latest=false --title "Readings $month" --notes \
+                "Measured readings for $month, one gzip CSV per UTC day, and the stations they refer to. To load them into a database, see docs/COLLECTING.md."
+            fi
+            gh release upload "$tag" "$OUT"/readings-"$month"-*.csv.gz "$OUT/sensors.csv.gz" --clobber
+          done
