@@ -4,7 +4,7 @@ WARNING: drops and recreates the `public` schema of the target database.
 """
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -191,6 +191,64 @@ def test_copy_readings_fills_gaps_and_leaves_synthetic_data_behind(conn):
             assert copy_readings(conn, dst) == (0, 0)
             assert dst.execute("SELECT count(*), min(flow_vph) FROM readings").fetchone() == (7, 5)
             assert dst.execute("SELECT array_agg(id) FROM sensors").fetchone()[0] == [SENSOR.id]
+    finally:
+        conn.rollback()
+        conn.execute("DROP SCHEMA copy_target CASCADE")
+        conn.commit()
+
+
+def test_archive_exports_finished_days_and_restores_them(conn, tmp_path):
+    import gzip
+
+    import psycopg
+
+    from ingest import db
+    from ingest.archive import export, restore
+
+    other = SensorRecord("pems-717047", "I-10 Westbound: Alameda St", "I-10", "W", 34.03, -118.27, 4, "pems")
+    synthetic = SensorRecord("syn-1", "Synthetic", "I-405", "N", 34.0, -118.4, 5, "synthetic")
+    db.upsert_sensors(conn, [SENSOR, other, synthetic])
+    day1 = datetime(2026, 6, 1, 23, 50, tzinfo=timezone.utc)  # three readings cross midnight UTC
+    db.insert_readings(
+        conn,
+        readings(5, day1)
+        + [ReadingRecord(other.id, day1, 900, None, 0.12), ReadingRecord("syn-1", day1, 1000, 60.0, None)]
+        + readings(1, datetime(2026, 6, 3, 12, 0, tzinfo=timezone.utc)),  # a day that is not finished yet
+    )
+    conn.commit()
+    now = datetime(2026, 6, 3, 13, 0, tzinfo=timezone.utc)
+
+    assert export(conn, tmp_path, set(), now) == {date(2026, 6, 1): 3, date(2026, 6, 2): 3}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["readings-2026-06-01.csv.gz", "readings-2026-06-02.csv.gz", "sensors.csv.gz"]
+    lines = gzip.decompress((tmp_path / "readings-2026-06-01.csv.gz").read_bytes()).decode().splitlines()
+    assert lines == [
+        "sensor_id,observed_at,flow_vph,speed_mph,occupancy",
+        "pems-717046,2026-06-01T23:50:00Z,1000,60,",
+        "pems-717047,2026-06-01T23:50:00Z,900,,0.12",
+        "pems-717046,2026-06-01T23:55:00Z,1001,60,",
+    ]
+    first = (tmp_path / "readings-2026-06-01.csv.gz").read_bytes()
+    assert export(conn, tmp_path, {date(2026, 6, 1)}, now) == {date(2026, 6, 2): 3}
+    assert (tmp_path / "readings-2026-06-01.csv.gz").read_bytes() == first
+
+    conn.execute("DROP SCHEMA IF EXISTS copy_target CASCADE")
+    conn.execute("CREATE SCHEMA copy_target")
+    for table in ("sensors", "readings"):
+        conn.execute(f"CREATE TABLE copy_target.{table} (LIKE public.{table} INCLUDING ALL)")
+    conn.commit()
+    try:
+        with psycopg.connect(DATABASE_URL, options="-c search_path=copy_target") as dst:
+            files = sorted(tmp_path.iterdir())
+            # Without the station file, readings of unknown stations are skipped.
+            db.upsert_sensors(dst, [SENSOR])
+            dst.commit()
+            assert restore(dst, [f for f in files if f.name != "sensors.csv.gz"], log=lambda _: None) == (6, 5)
+            assert restore(dst, files, log=lambda _: None) == (6, 1)
+            assert restore(dst, files, log=lambda _: None) == (6, 0)
+            assert dst.execute("SELECT array_agg(id ORDER BY id) FROM sensors").fetchone()[0] == [SENSOR.id, other.id]
+            rows = "SELECT sensor_id, observed_at, flow_vph, speed_mph, occupancy FROM readings {} ORDER BY 1, 2"
+            exported = "WHERE observed_at < '2026-06-03' AND sensor_id <> 'syn-1'"
+            assert dst.execute(rows.format("")).fetchall() == conn.execute(rows.format(exported)).fetchall()
     finally:
         conn.rollback()
         conn.execute("DROP SCHEMA copy_target CASCADE")
