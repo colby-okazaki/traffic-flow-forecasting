@@ -70,6 +70,7 @@ interface Props {
   horizon: number;
   timeZone: string;
   unit: string;
+  height?: number;
 }
 
 /**
@@ -77,7 +78,7 @@ interface Props {
  * can be compared. Right of "Now": the newest forecast. Each minute the next reading lands, the newest
  * forecast is replaced by one made from it, and the old forecast stays on the chart next to what happened.
  */
-export function ForecastChart({ points, upcoming = null, typical = [], now = null, horizon, timeZone, unit }: Props) {
+export function ForecastChart({ points, upcoming = null, typical = [], now = null, horizon, timeZone, unit, height = 340 }: Props) {
   const timeFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit", timeZone });
   const actual = seriesWithGaps(points, "actual");
   // Before now the forecasts can be scored; anything after now is shown as the newest forecast instead.
@@ -106,8 +107,8 @@ export function ForecastChart({ points, upcoming = null, typical = [], now = nul
   const dotFor = (series: SeriesPoint[]) => (series.length < 40 ? { r: 2.5 } : false);
 
   return (
-    <ResponsiveContainer width="100%" height={340}>
-      <LineChart margin={{ top: 20, right: 16, bottom: 8, left: 8 }}>
+    <ResponsiveContainer width="100%" height={height}>
+      <LineChart margin={{ top: 18, right: 8, bottom: 0, left: -12 }}>
         <CartesianGrid stroke="var(--grid)" vertical={false} />
         <XAxis
           dataKey="t"
@@ -117,15 +118,16 @@ export function ForecastChart({ points, upcoming = null, typical = [], now = nul
           ticks={ticks}
           tickFormatter={(t) => tickFmt.format(t)}
           stroke="var(--muted)"
-          fontSize={12}
+          fontSize={11}
+          tickLine={false}
           allowDuplicatedCategory={false}
         />
-        <YAxis stroke="var(--muted)" fontSize={12} width={56} />
+        <YAxis stroke="var(--muted)" fontSize={11} width={48} tickLine={false} axisLine={false} />
         <Tooltip
           labelFormatter={(t) => timeFmt.format(Number(t))}
           formatter={(v, name) => [`${Math.round(Number(v)).toLocaleString()} ${unit}`, name]}
         />
-        <Legend />
+        <Legend iconType="plainline" iconSize={14} wrapperStyle={{ fontSize: 11 }} />
         {now !== null && now < end && (
           <ReferenceArea x1={now} x2={end} fill="var(--predicted)" fillOpacity={0.05} ifOverflow="hidden" />
         )}
@@ -134,7 +136,7 @@ export function ForecastChart({ points, upcoming = null, typical = [], now = nul
             x={now}
             stroke="var(--muted)"
             strokeDasharray="2 3"
-            label={{ value: "Now", position: "top", fill: "var(--muted)", fontSize: 12 }}
+            label={{ value: "Now", position: "top", fill: "var(--muted)", fontSize: 11 }}
           />
         )}
         {usual.length > 0 && (

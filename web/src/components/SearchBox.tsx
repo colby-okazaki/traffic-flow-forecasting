@@ -43,7 +43,7 @@ export function SearchBox({ sensors }: { sensors: Sensor[] }) {
         ref={input}
         className="search-input"
         type="search"
-        placeholder="Search a freeway or exit, e.g. 405 Wilshire"
+        placeholder="Search a freeway or exit, e.g. 405 Venice"
         aria-label="Search freeways and exits"
         role="combobox"
         aria-expanded={showList}

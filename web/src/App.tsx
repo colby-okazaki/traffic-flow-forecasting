@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type FeedStatus, type ModelSummary, type Sensor, type Traffic } from "./api";
 import { SiteFooter, SiteHeader } from "./components/SiteChrome";
+import { TimeBar } from "./components/TimeBar";
+import { TrafficMap } from "./components/TrafficMap";
 import { sortModels } from "./models";
 import { AboutPage, AccuracyPage } from "./pages/InfoPages";
-import { MapPage, type OutlookEntry } from "./pages/MapPage";
+import { OverviewPanel, type OutlookEntry } from "./pages/OverviewPanel";
 import { StationPage } from "./pages/StationPage";
 import { REGION_ORDER, REGIONS, regionFor, shownSources } from "./regions";
-import { useRoute } from "./router";
+import { navigate, useRoute } from "./router";
 import { DAY_MINUTES } from "./timeline";
 
 /** How often live data and feed health are refreshed. */
@@ -33,6 +35,9 @@ export default function App() {
   // The map's time, in minutes after the newest reading, and the centre of its slider in days.
   const [offset, setOffset] = useState(0);
   const [centerDays, setCenterDays] = useState(0);
+  // A detector pointed at in a list, outlined on the map.
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
 
   const loadSensors = useCallback(async () => {
     try {
@@ -159,79 +164,118 @@ export default function App() {
     };
   }, [source, mapModel, newestIso, route.page]);
 
+  // A new detector, or back to the overview, starts at the top of the panel.
+  const panelKey = route.page === "station" ? route.id : route.page;
+  useEffect(() => {
+    panelRef.current?.scrollTo({ top: 0 });
+    setHoverId(null);
+  }, [panelKey]);
+
   const traffic = offset === 0 ? liveTraffic : mapTraffic;
   const outlookEntries: OutlookEntry[] = OUTLOOK_MINUTES.map((m) => ({ minutes: m, traffic: m === 0 ? liveTraffic : (outlook[m] ?? null) }));
   const sources = shownSources(
     REGION_ORDER.filter((r) => sensors.some((x) => x.source === r)).concat([...new Set(sensors.map((x) => x.source))].filter((r) => !REGIONS[r])),
   );
 
+  const onMap = route.page === "map" || route.page === "station";
+  const changeTime = (o: number, c: number) => {
+    setOffset(o);
+    setCenterDays(c);
+  };
+
+  const header = <SiteHeader route={route} sensors={regionSensors} newestIso={newestIso} live={region.live} now={now} />;
+  const errorBanner = error && (
+    <div className="error" role="alert">
+      {error}
+    </div>
+  );
+
+  if (!onMap) {
+    return (
+      <div className="doc-shell">
+        {header}
+        {errorBanner && <div className="container">{errorBanner}</div>}
+        {route.page === "accuracy" && <AccuracyPage models={models} mapModel={mapModel} />}
+        {route.page === "about" && <AboutPage feeds={feeds} feedHours={FEED_WINDOW_HOURS} now={now} />}
+        <SiteFooter />
+      </div>
+    );
+  }
+
   return (
-    <>
-      <SiteHeader route={route} sensors={regionSensors} newestIso={newestIso} live={region.live} now={now} />
-      {error && (
-        <div className="container" style={{ paddingTop: 16 }}>
-          <div className="error" role="alert">
-            {error}
-          </div>
-        </div>
-      )}
-      {sources.length > 1 && route.page === "map" && (
-        <div className="container" style={{ paddingTop: 16 }}>
-          <label style={{ display: "inline-grid" }}>
-            Region
-            <select
-              value={source ?? ""}
-              onChange={(e) => {
-                setSource(e.target.value);
-                setOffset(0);
-                setCenterDays(0);
-              }}
-            >
-              {sources.map((r) => (
-                <option key={r} value={r}>
-                  {regionFor(r).label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      )}
-      {route.page === "map" && (
-        <MapPage
-          sensors={regionSensors}
-          traffic={traffic}
-          newest={newest}
-          offset={offset}
-          centerDays={centerDays}
-          onTimeChange={(o, c) => {
-            setOffset(o);
-            setCenterDays(c);
-          }}
-          loading={trafficLoading}
-          error={trafficError}
-          timeZone={timeZone}
-          region={source ?? ""}
-          outlook={outlookEntries}
-          notice={region.devOnly ? region.attribution : undefined}
-        />
-      )}
-      {route.page === "station" && (
-        <StationPage
-          id={route.id}
-          sensors={regionSensors.length ? regionSensors : sensors}
-          traffic={liveTraffic}
-          models={models}
-          timeZone={timeZone}
-          live={region.live}
-          now={now}
-          canRunModels={canRunModels}
-          attribution={region.attribution}
-          loaded={sensorsLoaded}
-        />
-      )}
-      {route.page === "accuracy" && <AccuracyPage models={models} mapModel={mapModel} />}
-      {route.page === "about" && <AboutPage feeds={feeds} feedHours={FEED_WINDOW_HOURS} now={now} />}
-      <SiteFooter />
-    </>
+    <div className="app-shell">
+      {header}
+      <div className="workspace">
+        <aside className="side-panel" ref={panelRef} aria-label={route.page === "station" ? "Detector" : "Overview"}>
+          {errorBanner}
+          {sources.length > 1 && (
+            <label className="region-select">
+              <span>Region</span>
+              <select
+                value={source ?? ""}
+                onChange={(e) => {
+                  setSource(e.target.value);
+                  changeTime(0, 0);
+                }}
+              >
+                {sources.map((r) => (
+                  <option key={r} value={r}>
+                    {regionFor(r).label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {route.page === "station" ? (
+            <StationPage
+              id={route.id}
+              sensors={regionSensors.length ? regionSensors : sensors}
+              traffic={liveTraffic}
+              models={models}
+              timeZone={timeZone}
+              live={region.live}
+              now={now}
+              canRunModels={canRunModels}
+              attribution={region.attribution}
+              loaded={sensorsLoaded}
+              onHover={setHoverId}
+            />
+          ) : (
+            <OverviewPanel
+              sensors={regionSensors}
+              traffic={traffic}
+              newest={newest}
+              offset={offset}
+              onTimeChange={changeTime}
+              timeZone={timeZone}
+              outlook={outlookEntries}
+              notice={region.devOnly ? region.attribution : undefined}
+              onHover={setHoverId}
+            />
+          )}
+        </aside>
+        <main className="map-area" aria-label="Traffic map">
+          <TrafficMap
+            region={source ?? ""}
+            sensors={regionSensors}
+            traffic={traffic}
+            onSelect={(id) => navigate({ page: "station", id })}
+            timeZone={timeZone}
+            selectedId={route.page === "station" ? route.id : null}
+            hoverId={hoverId}
+          />
+          <TimeBar
+            newest={newest}
+            offset={offset}
+            centerDays={centerDays}
+            onChange={changeTime}
+            traffic={traffic}
+            loading={trafficLoading}
+            error={trafficError}
+            timeZone={timeZone}
+          />
+        </main>
+      </div>
+    </div>
   );
 }
