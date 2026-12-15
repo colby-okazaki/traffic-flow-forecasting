@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Sensor, SensorTraffic } from "./api";
-import { buildRoadLines, coreBounds, offsetLine, parseRoadShapes, sideOf } from "./roads";
+import { buildRoadLines, networkBounds, offsetLine, parseRoadShapes, sideOf } from "./roads";
 
 const station = (id: string, postmile: number, direction = "N", road = "I-405"): Sensor => ({
   id,
@@ -26,7 +26,14 @@ const data = (sensorId: string, level: SensorTraffic["level"]): SensorTraffic =>
 
 describe("road lines", () => {
   it("joins stations in postmile order and colours each stretch from the nearest data", () => {
-    const sensors = [station("c", 1.0), station("a", 0), station("b", 0.5), station("d", 1.5), station("e", 2.0), station("f", 3.4)];
+    const sensors = [
+      station("c", 1.0),
+      station("a", 0),
+      station("b", 0.5),
+      station("d", 1.5),
+      station("e", 2.0),
+      station("f", 3.4),
+    ];
     const traffic = new Map([
       ["a", data("a", "slow")],
       ["d", data("d", "congested")],
@@ -75,7 +82,13 @@ describe("road lines", () => {
   });
 
   it("keeps each road and direction separate and skips stations without a postmile", () => {
-    const sensors = [station("n1", 0), station("n2", 0.5), station("s1", 0, "S"), station("s2", 0.5, "S"), { ...station("x", 1), postmile: null }];
+    const sensors = [
+      station("n1", 0),
+      station("n2", 0.5),
+      station("s1", 0, "S"),
+      station("s2", 0.5, "S"),
+      { ...station("x", 1), postmile: null },
+    ];
     const lines = buildRoadLines(sensors, new Map());
     expect(lines.map((l) => `${l.road} ${l.direction}`).sort()).toEqual(["I-405 N", "I-405 S"]);
   });
@@ -94,16 +107,21 @@ describe("road lines", () => {
 });
 
 describe("map framing", () => {
-  it("frames the central stations and leaves outliers out", () => {
+  it("frames every sensor of the network, leaving out lone ones far from the rest", () => {
     const spots = Array.from({ length: 40 }, (_, i) => ({ latitude: 34 + i / 100, longitude: -118 - i / 100 }));
-    spots.push({ latitude: 34.7, longitude: -118.1 }); // a lone station far north
-    const [[south, west], [north, east]] = coreBounds(spots);
-    expect(north).toBeLessThan(34.7);
-    expect(south).toBeGreaterThanOrEqual(34);
-    expect(west).toBeLessThan(east);
-    expect(coreBounds(spots.slice(0, 3))).toEqual([
-      [34, -118.02],
-      [34.02, -118],
+    expect(networkBounds(spots)).toEqual([
+      [34, -118.39],
+      [34.39, -118],
+    ]);
+    spots.push({ latitude: 34.7, longitude: -118.1 }); // a lone station about 35 km north of the rest
+    expect(networkBounds(spots)).toEqual([
+      [34, -118.39],
+      [34.39, -118],
+    ]);
+    // Two sensors far apart are all there is, so both count.
+    expect(networkBounds([spots[0], spots[40]])).toEqual([
+      [34, -118.1],
+      [34.7, -118],
     ]);
   });
 });

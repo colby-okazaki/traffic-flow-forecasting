@@ -1,11 +1,11 @@
 import type { CongestionLevel, SensorTraffic } from "./api";
 
-/** The map's colours: green, yellow and red for how busy the road is, grey when there is no current speed. */
+/** The map's colours: green, orange and red for how busy the road is, as on most traffic maps; grey when there is no current speed. */
 export const LEVEL_COLORS: Record<CongestionLevel, string> = {
-  free: "#16a34a",
-  slow: "#eab308",
-  congested: "#dc2626",
-  unknown: "#9ca3af",
+  free: "#22a35a",
+  slow: "#f08c00",
+  congested: "#d93025",
+  unknown: "#9aa0a6",
 };
 
 export const LEVEL_LABELS: Record<CongestionLevel, string> = {

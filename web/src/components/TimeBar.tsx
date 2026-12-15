@@ -27,25 +27,17 @@ const QUICK = [
 function modeText(traffic: Traffic | null): { badge: string; detail: string; tone: string } {
   switch (traffic?.mode) {
     case "history":
-      return { badge: "Measured", detail: "What the detectors measured at this time, with Caltrans estimates where they were not reporting.", tone: "history" };
+      return { badge: "Measured", detail: "Measured speeds, with Caltrans estimates where detectors were down", tone: "history" };
     case "forecast":
-      return {
-        badge: "Forecast",
-        detail: `${modelLabel(traffic.model ?? "")} model, forecast from the newest reading.`,
-        tone: "forecast",
-      };
+      return { badge: "Forecast", detail: `${modelLabel(traffic.model ?? "")} model, from the newest reading`, tone: "forecast" };
     case "typical":
-      return {
-        badge: "Typical traffic",
-        detail: "Further ahead than the model forecasts: the average speed at this weekday and time over the last 4 weeks.",
-        tone: "typical",
-      };
+      return { badge: "Typical", detail: "Average for this weekday and time over the last 4 weeks", tone: "typical" };
     default:
       return { badge: "Live", detail: "", tone: "live" };
   }
 }
 
-/** Picks the time the map shows, from a week back to a week ahead. */
+/** Picks the time the map shows, from a week back to a week ahead. Floats over the bottom of the map. */
 export function TimeBar({ newest, offset, centerDays, onChange, traffic, loading, error, timeZone }: Props) {
   const { min, max } = sliderRange(centerDays);
   const at = newest ? new Date(newest.getTime() + offset * 60_000) : null;
@@ -60,42 +52,30 @@ export function TimeBar({ newest, offset, centerDays, onChange, traffic, loading
   };
   const edge = (minutes: number) => (newest ? new Date(newest.getTime() + minutes * 60_000) : null);
   const nowPct = ((0 - min) / (max - min)) * 100;
+  const detail = error ?? [offset === 0 ? "" : offsetLabel(offset), mode.detail].filter(Boolean).join(" · ");
 
   return (
-    <div className="timebar">
+    <div className="timebar" aria-label="Time shown on the map">
       <div className="timebar-head">
-        <div>
-          <div className="timebar-when">
-            {at ? (
-              <>
-                {dayLabel(at, newest!, timeZone)}, {clockLabel(at, timeZone)}
-              </>
-            ) : (
-              "Waiting for data"
-            )}
-            {loading && <span className="spinner" aria-label="Loading" />}
-          </div>
-          <div className="timebar-detail">
-            <span className={`mode-badge mode-${mode.tone}`}>
-              {mode.tone === "live" && <span className="live-dot" aria-hidden />}
-              {mode.badge}
-            </span>
-            {(() => {
-              const text = error ?? (offset === 0 ? mode.detail : `${offsetLabel(offset)} · ${mode.detail}`);
-              return text ? <span className="muted">{text}</span> : null;
-            })()}
-          </div>
+        <div className="timebar-when">
+          <span className={`mode-badge mode-${mode.tone}`}>
+            {mode.tone === "live" && <span className="live-dot" aria-hidden />}
+            {mode.badge}
+          </span>
+          <strong>{at ? `${dayLabel(at, newest!, timeZone)}, ${clockLabel(at, timeZone)}` : "Waiting for data"}</strong>
+          {loading && <span className="spinner" aria-label="Loading" />}
+          {detail && <span className={error ? "timebar-detail error-text" : "timebar-detail"}>{detail}</span>}
         </div>
         <div className="quick" role="group" aria-label="Jump to">
           {QUICK.map((q) => (
-            <button key={q.label} className={q.minutes === offset ? "chip active" : "chip"} onClick={() => jump(q.minutes)} disabled={!newest}>
+            <button key={q.label} aria-pressed={q.minutes === offset} onClick={() => jump(q.minutes)} disabled={!newest}>
               {q.label}
             </button>
           ))}
         </div>
       </div>
       <div className="timebar-slider">
-        <button className="chip" onClick={() => shiftDay(-1)} disabled={!newest || centerDays <= -MAX_DAYS + 1} aria-label="One day earlier">
+        <button className="step" onClick={() => shiftDay(-1)} disabled={!newest || centerDays <= -MAX_DAYS + 1} aria-label="One day earlier">
           ‹
         </button>
         <div className="slider-wrap">
@@ -114,12 +94,12 @@ export function TimeBar({ newest, offset, centerDays, onChange, traffic, loading
           <div className="slider-labels" aria-hidden>
             <span>{edge(min) && `${dayLabel(edge(min)!, newest!, timeZone)} ${clockLabel(edge(min)!, timeZone)}`}</span>
             <span>
-              <span className="past-label">◀ measured</span> · <span className="future-label">forecast ▶</span>
+              Measured <span className="slider-sep">|</span> Forecast
             </span>
             <span>{edge(max) && `${dayLabel(edge(max)!, newest!, timeZone)} ${clockLabel(edge(max)!, timeZone)}`}</span>
           </div>
         </div>
-        <button className="chip" onClick={() => shiftDay(1)} disabled={!newest || centerDays >= MAX_DAYS - 1} aria-label="One day later">
+        <button className="step" onClick={() => shiftDay(1)} disabled={!newest || centerDays >= MAX_DAYS - 1} aria-label="One day later">
           ›
         </button>
       </div>

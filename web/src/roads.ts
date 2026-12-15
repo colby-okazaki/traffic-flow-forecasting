@@ -60,14 +60,20 @@ export function parseRoadShapes(json: unknown): RoadShapes {
 
 /** The road between two neighbouring stations (a has the lower postmile). */
 function stretch(a: Sensor, b: Sensor, shapes: RoadShapes): [number, number][] {
-  return shapes.get(`${a.id}>${b.id}`) ?? [
-    [a.latitude, a.longitude],
-    [b.latitude, b.longitude],
-  ];
+  return (
+    shapes.get(`${a.id}>${b.id}`) ?? [
+      [a.latitude, a.longitude],
+      [b.latitude, b.longitude],
+    ]
+  );
 }
 
 /** Lines for every road and direction; consecutive stretches coloured by the same station are merged. */
-export function buildRoadLines(sensors: Sensor[], traffic: Map<string, SensorTraffic>, shapes: RoadShapes = new Map()): RoadLine[] {
+export function buildRoadLines(
+  sensors: Sensor[],
+  traffic: Map<string, SensorTraffic>,
+  shapes: RoadShapes = new Map(),
+): RoadLine[] {
   const roads = new Map<string, Sensor[]>();
   for (const s of sensors) {
     if (s.postmile === null || !s.road || !s.direction) continue;
@@ -138,14 +144,27 @@ export function offsetLine(points: { x: number; y: number }[], px: number): { x:
 /** Which side a direction's line is drawn on, relative to increasing postmile. */
 export const sideOf = (direction: string) => (direction === "N" || direction === "E" ? 1 : -1);
 
-/** The central 90% of sensors, so a few outlying stations (Lancaster, Palmdale) do not zoom the map far out. */
-export function coreBounds(sensors: { latitude: number; longitude: number }[]): [[number, number], [number, number]] {
-  const q = (xs: number[], f: number) => xs.sort((a, b) => a - b)[Math.min(xs.length - 1, Math.max(0, Math.round(f * (xs.length - 1))))];
-  const lats = sensors.map((s) => s.latitude);
-  const lons = sensors.map((s) => s.longitude);
-  const [lo, hi] = sensors.length >= 20 ? [0.05, 0.95] : [0, 1];
+/** Beyond this from every other sensor, a sensor is a lone outpost rather than part of the network. */
+const LONE_KM = 25;
+
+/** Rough distance in km, plenty for comparing sensors a few miles apart. */
+function distanceKm(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }): number {
+  const dy = (a.latitude - b.latitude) * 111;
+  const dx = (a.longitude - b.longitude) * 111 * Math.cos((((a.latitude + b.latitude) / 2) * Math.PI) / 180);
+  return Math.hypot(dx, dy);
+}
+
+/**
+ * The box around the network, as [[south, west], [north, east]]: every sensor except lone ones far from all
+ * the others (a detector on a mountain pass would otherwise zoom the whole map out for one dot).
+ */
+export function networkBounds(sensors: { latitude: number; longitude: number }[]): [[number, number], [number, number]] {
+  const connected = sensors.filter((s) => sensors.some((o) => o !== s && distanceKm(s, o) <= LONE_KM));
+  const shown = connected.length ? connected : sensors;
+  const lats = shown.map((s) => s.latitude);
+  const lons = shown.map((s) => s.longitude);
   return [
-    [q(lats, lo), q(lons, lo)],
-    [q(lats, hi), q(lons, hi)],
+    [Math.min(...lats), Math.min(...lons)],
+    [Math.max(...lats), Math.max(...lons)],
   ];
 }
