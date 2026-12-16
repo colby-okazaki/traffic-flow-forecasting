@@ -26,7 +26,6 @@ jobs:
       READINGS_DATABASE_URL: ${{ secrets.READINGS_DATABASE_URL }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      OUT: ${{ runner.temp }}/archive
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,12 +45,12 @@ jobs:
 
       - name: Export finished days
         working-directory: services/ingest
-        run: python -m ingest.archive export --out "$OUT" --existing "$RUNNER_TEMP/existing.txt"
+        run: python -m ingest.archive export --out "$RUNNER_TEMP/archive" --existing "$RUNNER_TEMP/existing.txt"
 
       - name: Attach the files to the monthly releases
         run: |
           shopt -s nullglob
-          files=("$OUT"/readings-*.csv.gz)
+          files=("$RUNNER_TEMP/archive"/readings-*.csv.gz)
           [ ${#files[@]} -gt 0 ] || { echo "nothing new to archive"; exit 0; }
           for month in $(printf '%s\n' "${files[@]##*/}" | cut -c10-16 | sort -u); do
             tag="readings-$month"
@@ -59,5 +58,5 @@ jobs:
               gh release create "$tag" --latest=false --title "Readings $month" --notes \
                 "Measured readings for $month, one gzip CSV per UTC day, and the stations they refer to. To load them into a database, see docs/COLLECTING.md."
             fi
-            gh release upload "$tag" "$OUT"/readings-"$month"-*.csv.gz "$OUT/sensors.csv.gz" --clobber
+            gh release upload "$tag" "$RUNNER_TEMP/archive"/readings-"$month"-*.csv.gz "$RUNNER_TEMP/archive/sensors.csv.gz" --clobber
           done
